@@ -17,8 +17,8 @@ license = [
 ]
 
 [permissions]
-network = "Connect to StageSync room servers and sync scene data with teammates"
-files = "Read image textures referenced by scene materials for room sync"
+network = "Connect to StageSync servers to sync scenes with teammates"
+files = "Read scene image textures for live room synchronization"
 
 [build]
 paths_exclude_pattern = [
