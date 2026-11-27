@@ -50,4 +50,4 @@ Download your OS zip from the **[Releases page](../../releases)**:
 * **Standalone Room Server & Wire Protocol (`server/`):** `MIT`
 * **Bundled Iroh `dumbpipe` Binary:** `MIT OR Apache-2.0` (`n0-computer/dumbpipe`)
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) to add new sync handlers or iterate on StageSync!
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) to add new sync handlers or iterate on StageSync, and [`CHANGELOG.md`](CHANGELOG.md) for the full release history!
