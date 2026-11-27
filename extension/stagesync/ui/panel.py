@@ -82,7 +82,7 @@ class STAGESYNC_PT_main(bpy.types.Panel):
                 btn_row.operator("stagesync.host_room", icon="PLAY")
                 btn_row.operator("stagesync.connect", icon="URL")
 
-        # 3. Connected: Session Controls, Collaborators & Deferred Large Assets
+        # 3. Connected: Session Controls, Live Role Toggle, Collaborators & Large Assets
         else:
             row = layout.row(align=True)
             row.scale_y = 1.25
@@ -90,6 +90,22 @@ class STAGESYNC_PT_main(bpy.types.Panel):
             pause_icon = "PLAY" if mgr.is_paused else "PAUSE"
             row.operator("stagesync.toggle_pause", text=pause_label, icon=pause_icon)
             row.operator("stagesync.disconnect", text="Leave", icon="X")
+
+            # Live Role Switcher: let any collaborator watch read-only or toggle editing on live!
+            role_row = layout.row(align=True)
+            role_row.scale_y = 1.15
+            if s.viewer_only:
+                role_row.operator(
+                    "stagesync.toggle_viewer_only",
+                    text="Viewer-Only (Click to Edit)",
+                    icon="HIDE_OFF",
+                )
+            else:
+                role_row.operator(
+                    "stagesync.toggle_viewer_only",
+                    text="Can Edit (Click for View-Only)",
+                    icon="GREASEPENCIL",
+                )
 
             row2 = layout.row(align=True)
             row2.operator("stagesync.resync", icon="FILE_REFRESH")
@@ -146,6 +162,9 @@ class STAGESYNC_PT_main(bpy.types.Panel):
         opt_box = layout.box()
         opt_box.prop(s, "show_presence")
         opt_box.prop(s, "use_soft_locks")
+        opt_box.prop(s, "stream_mesh_edits")
+        if s.stream_mesh_edits:
+            opt_box.prop(s, "stream_mesh_max_verts")
         opt_box.prop(s, "sync_timeline")
         opt_box.prop(s, "auto_download_mb")
 

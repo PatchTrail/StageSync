@@ -418,7 +418,45 @@ def run_tests() -> None:
             gp_rx = bpy.data.objects.get("SketchGPObj")
             _assert(gp_rx is not None and len(gp_rx.data.layers) == 1, "Grease Pencil v3 missing")
 
-        print("ALL STAGESYNC v0.2.0 (BLENDER 5.3 + IROH P2P + CROSS-OS ASSETS) ASSERTIONS PASSED!")
+        # 5. Real Blender 5.3 Live Edit-Mode BMesh Streaming test:
+        #    Enter Edit Mode on HeroCube, move a vertex WITHOUT leaving Edit Mode,
+        #    verify MeshHandler streams it when `stream_mesh_edits=True`, applies cleanly
+        #    onto an Object-Mode receiver mesh, and skips when `stream_mesh_edits=False`.
+        import bmesh
+        cube_rx = bpy.data.objects["HeroCube"]
+        bpy.context.view_layer.objects.active = cube_rx
+        bpy.ops.object.mode_set(mode="EDIT")
+        try:
+            bm = bmesh.from_edit_mesh(cube_rx.data)
+            bm.verts.ensure_lookup_table()
+            bm.verts[0].co.x = -4.25
+            mesh_handler = hmap["mesh"]
+
+            # Toggle OFF -> must skip mid-edit streaming
+            ctx_b.settings.stream_mesh_edits = False
+            _assert(
+                mesh_handler.serialize(cube_rx.data, ctx_b) is None,
+                "Expected MeshHandler to skip Edit Mode when stream_mesh_edits is OFF",
+            )
+
+            # Toggle ON -> must stream live BMesh snapshot directly into Object-Mode peer mesh!
+            ctx_b.settings.stream_mesh_edits = True
+            live_payload = mesh_handler.serialize(cube_rx.data, ctx_b)
+            _assert(live_payload is not None, "Expected live BMesh payload when stream_mesh_edits is ON")
+            live_data, live_bin = live_payload
+
+            # Apply onto a separate Object-Mode peer mesh (simulating a watching teammate)
+            peer_mesh = mesh_handler.apply("peer_live_watch_uid", live_data, live_bin, ctx_b)
+            _assert(peer_mesh is not None and len(peer_mesh.vertices) == 8, "Peer Object-Mode mesh failed live update")
+            _assert(
+                abs(peer_mesh.vertices[0].co.x - (-4.25)) < 1e-4,
+                f"Live Edit-Mode vertex delta did not arrive: got {peer_mesh.vertices[0].co.x}",
+            )
+            print("Live Edit-Mode BMesh -> Object-Mode streaming verified in Blender 5.3!")
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+        print("ALL STAGESYNC v0.3.0 (BLENDER 5.3 + IROH P2P + LIVE MESH EDIT STREAMING + CROSS-OS ASSETS) ASSERTIONS PASSED!")
     finally:
         client_a.disconnect()
         client_b.disconnect()

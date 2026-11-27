@@ -372,6 +372,20 @@ class StageSyncServer:
             elif eid and room.release_lock(conn.client_id, eid):
                 await self._broadcast(room, {"type": "locks_state", "locks": dict(room.locks)})
 
+        elif mtype == "set_role":
+            # Allow a connected participant to toggle Viewer-Only <-> Can-Edit live
+            viewer_only = bool(hdr.get("viewer_only", False))
+            released = room.set_peer_viewer_only(conn.client_id, viewer_only)
+            await self._broadcast(
+                room,
+                {
+                    "type": "peers",
+                    "peers": room.peer_list(),
+                    "locks": dict(room.locks),
+                    "released_locks": released,
+                },
+            )
+
         elif mtype == "presence":
             payload = dict(hdr)
             payload["sender"] = conn.client_id

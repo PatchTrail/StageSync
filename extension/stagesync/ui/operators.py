@@ -153,6 +153,20 @@ class STAGESYNC_OT_toggle_pause(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class STAGESYNC_OT_toggle_viewer_only(bpy.types.Operator):
+    bl_idname = "stagesync.toggle_viewer_only"
+    bl_label = "Toggle Viewer-Only / Can Edit"
+    bl_description = "Switch live between watching (read-only) and editing the shared scene without reconnecting"
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        s = context.window_manager.stagesync
+        new_state = not s.viewer_only
+        get_manager().set_viewer_only(new_state)
+        mode_msg = "Viewer-Only (read-only)" if new_state else "Editing enabled"
+        self.report({"INFO"}, f"StageSync role: {mode_msg}")
+        return {"FINISHED"}
+
+
 class STAGESYNC_OT_resync(bpy.types.Operator):
     bl_idname = "stagesync.resync"
     bl_label = "Resync Room"
@@ -225,6 +239,7 @@ OPERATORS = (
     STAGESYNC_OT_connect,
     STAGESYNC_OT_disconnect,
     STAGESYNC_OT_toggle_pause,
+    STAGESYNC_OT_toggle_viewer_only,
     STAGESYNC_OT_resync,
     STAGESYNC_OT_push_scene,
     STAGESYNC_OT_download_blob,

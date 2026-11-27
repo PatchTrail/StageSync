@@ -103,6 +103,19 @@ class Room:
     def peer_list(self) -> List[Dict[str, Any]]:
         return [p.to_dict() for p in self.peers.values()]
 
+    def set_peer_viewer_only(self, client_id: str, viewer_only: bool) -> List[str]:
+        """
+        Switch a connected peer between Viewer-Only (read-only) and Can-Edit live
+        without disconnecting. Switching to Viewer-Only automatically frees any soft locks.
+        """
+        peer = self.peers.get(client_id)
+        if peer is None:
+            return []
+        peer.viewer_only = bool(viewer_only)
+        if peer.viewer_only:
+            return self.release_all_locks(client_id)
+        return []
+
     # --- Soft Locking ---
     def acquire_lock(self, client_id: str, entity_id: str) -> Tuple[bool, Optional[str]]:
         peer = self.peers.get(client_id)

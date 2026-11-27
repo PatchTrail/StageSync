@@ -1,7 +1,8 @@
 """
-StageSync v0.2.0 — Free, Open-Source Real-Time Collaboration Extension for Blender 5.3+.
+StageSync v0.3.0 — Free, Open-Source Real-Time Collaboration Extension for Blender 5.3+.
 
-Features direct internet P2P via Iroh (`dumbpipe`), LAN/dedicated room server support,
+Features direct internet P2P via Iroh (`dumbpipe`), real-time Edit Mode mesh streaming
+for Object-Mode & Viewer-Only teammates, live View-Only <-> Edit role switching,
 and full cross-OS scene & asset synchronization.
 Licensed under GPL-3.0-or-later (bundled protocol/room/server under MIT; Iroh dumbpipe MIT/Apache-2.0).
 """

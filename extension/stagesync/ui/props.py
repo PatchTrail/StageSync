@@ -90,6 +90,18 @@ class StageSyncSettings(bpy.types.PropertyGroup):
         description="Soft-lock selected objects automatically so teammates don't overwrite your edits",
         default=True,
     )
+    stream_mesh_edits: BoolProperty(
+        name="Stream Mesh Edits Live",
+        description="Broadcast your Edit Mode vertex/face changes in real time so teammates in Object Mode or Viewer-Only mode can watch as you model",
+        default=True,
+    )
+    stream_mesh_max_verts: IntProperty(
+        name="Live-Stream Max Verts",
+        description="Meshes above this vertex count fall back to syncing when exiting Edit Mode so heavy sculpts stay smooth",
+        default=50000,
+        min=1000,
+        max=500000,
+    )
     sync_timeline: BoolProperty(
         name="Sync Timeline Frame",
         description="Follow teammates' current timeline frame",

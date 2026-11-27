@@ -1,4 +1,4 @@
-name: StageSync v0.2.0 CI (Blender 5.3 + Iroh P2P Tests & Per-OS Release)
+name: StageSync v0.3.0 CI (Blender 5.3 + Iroh P2P Tests & Per-OS Release)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
       BLENDER_VER: "5.3.0"
       BLENDER_MAJOR_MINOR: "5.3"
       DUMBPIPE_VER: "v0.40.2"
-      EXT_VER: "0.2.0"
+      EXT_VER: "0.3.0"
 
     steps:
       - name: Checkout repository
@@ -137,40 +137,33 @@ jobs:
           (cd server && zip -qr "../dist/stagesync-server-${EXT_VER}.zip" LICENSE-MIT pyproject.toml stagesync_server -x "*/__pycache__/*")
           ls -lh dist
 
-      - name: Upload StageSync v0.2.0 Extension & Server artifacts
+      - name: Upload StageSync v0.3.0 Extension & Server artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: StageSync-v0.2.0-Packages
+          name: StageSync-v0.3.0-Packages
           path: dist/*.zip
           retention-days: 30
 
-      - name: Publish GitHub Release v0.2.0
+      - name: Publish GitHub Release v0.3.0
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.0
-          name: StageSync v0.2.0 — Direct Iroh P2P & Cross-OS Assets (Blender 5.3+)
+          tag_name: v0.3.0
+          name: StageSync v0.3.0 — Live Mesh Edit Streaming, Live Role Toggle & Iroh P2P (Blender 5.3+)
           body: |
-            Free, open-source real-time multiplayer collaboration for **Blender 5.3+** — now with **1-click encrypted P2P Invite Links (Iroh)** and full cross-OS asset sync!
+            Free, open-source real-time multiplayer collaboration for **Blender 5.3+** — with **1-click encrypted Iroh P2P Invite Links**, **real-time Edit Mode mesh streaming**, and **live Viewer-Only ↔ Edit role switching**!
 
             ### Which File Should I Download?
-            * **Windows PC** → `stagesync-0.2.0-windows_x64.zip`
-            * **Mac (M1 / M2 / M3 / M4 Apple Silicon)** → `stagesync-0.2.0-macos_arm64.zip`
-            * **Older Intel Mac** → `stagesync-0.2.0-macos_x64.zip`
-            * **Linux** → `stagesync-0.2.0-linux_x64.zip`
+            * **Windows PC** → `stagesync-0.3.0-windows_x64.zip`
+            * **Mac (M1 / M2 / M3 / M4 Apple Silicon)** → `stagesync-0.3.0-macos_arm64.zip`
+            * **Older Intel Mac** → `stagesync-0.3.0-macos_x64.zip`
+            * **Linux** → `stagesync-0.3.0-linux_x64.zip`
 
-            *(Optional: `stagesync-server-0.2.0.zip` is only for hosting an always-on dedicated cloud VPS — normal artists can ignore it!)*
+            *(Optional: `stagesync-server-0.3.0.zip` is only for hosting an always-on dedicated cloud VPS — normal artists can ignore it!)*
 
-            ### Install & Start Collaborating (30 Seconds)
-            1. Drag and drop your OS `.zip` directly into **Blender 5.3** *(or Preferences → Get Extensions → Install from Disk)*.
-            2. Press **`N`** in the 3D Viewport → **`StageSync`** tab.
-            3. **Host:** Click **Host P2P Room & Copy Link** and send the link to teammates on Discord/WhatsApp.
-            4. **Teammates:** Click **Paste & Join** — works directly over the internet across Windows, macOS, and Linux with zero login, zero Tailscale, and zero router setup!
-
-            ### New in v0.2.0
-            * **Direct Iroh P2P (`dumbpipe v0.40.2`):** End-to-end encrypted QUIC P2P with automatic hole punching & relay fallback.
-            * **Custom Fonts & 3D Text (`FONT`):** Auto-sends `.ttf`/`.otf` fonts across Windows, Mac, and Linux.
-            * **Chunked Streaming for Large Media:** 1 MB chunked transfer + per-room local cache for HDRIs, video textures, and audio clips (`bpy.data.sounds`), with configurable **25 MB** auto-download limit and 1-click **Large Assets** download buttons.
-            * **Linked External `.blend` Libraries:** Auto-Sync mode (remaps OS paths & reloads automatically) plus Shared-Folder mode for Drive/Dropbox/Syncthing teams.
+            ### New in v0.3.0
+            * **Stream Mesh Edits Live (Toggleable):** Watch an artist's Edit Mode vertex, edge, extrusion, and bevel edits update **in real time** while teammates stay in Object Mode or Viewer-Only mode (with a configurable 50k-vert safety ceiling for dense sculpts).
+            * **Live Viewer-Only ↔ Can Edit Switch:** Contributors and art directors can join in Viewer-Only mode to watch safely without editing, and flip **Can Edit** on/off anytime inside the live session without disconnecting.
+            * **Everything from v0.2.0:** Direct Iroh P2P invite links (`stagesync://p2p/...`), custom `.ttf`/`.otf` Fonts + 3D Text, chunked large HDRI/movie/audio streaming (25 MB auto-download threshold + 1-click Large Assets downloads), and Linked `.blend` Libraries across Windows, macOS, and Linux.
           files: dist/*.zip

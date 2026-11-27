@@ -236,9 +236,27 @@ class TestLiveMultiClientServer(unittest.IsolatedAsyncioTestCase):
         obj_snap = next(u for u in upserts if u.header["entity_id"] == "obj1")
         self.assertEqual(obj_snap.header["data"]["x"], 99)
 
-        # Viewer C cannot mutate
+        # Viewer C cannot mutate initially
         await write_frame(wC, {"type": "upsert", "entity_type": "object", "entity_id": "obj2", "data": {"x": 0}})
         self.assertEqual((await read_frame(rC)).msg_type, "lock_denied")
+
+        # Viewer C toggles live to Can-Edit via `set_role` (without disconnecting!)
+        await write_frame(wC, {"type": "set_role", "viewer_only": False})
+        role_msg = await read_frame(rC)
+        self.assertEqual(role_msg.msg_type, "peers")
+        c_peer = next(p for p in role_msg.header["peers"] if p["client_id"] == welC.header["client_id"])
+        self.assertFalse(c_peer["viewer_only"])
+
+        # Now C can acquire a lock & mutate obj2 cleanly!
+        await write_frame(wC, {"type": "lock_acquire", "entity_id": "obj2"})
+        self.assertEqual((await read_frame(rC)).msg_type, "locks_state")
+        await write_frame(wC, {"type": "upsert", "entity_type": "object", "entity_id": "obj2", "data": {"x": 42}})
+
+        # Switching C back to Viewer-Only automatically releases C's lock on obj2
+        await write_frame(wC, {"type": "set_role", "viewer_only": True})
+        back_msg = await read_frame(rC)
+        self.assertEqual(back_msg.msg_type, "peers")
+        self.assertIn("obj2", back_msg.header.get("released_locks", []))
 
         # Disconnect releases Alice's lock cleanly
         wA.close()

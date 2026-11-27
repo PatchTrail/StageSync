@@ -283,6 +283,20 @@ class SyncManager:
             if not item.downloading:
                 self.request_deferred_blob(b_hash)
 
+    def set_viewer_only(self, viewer_only: bool) -> None:
+        """
+        Switch the local participant live between Viewer-Only (read-only observer)
+        and Can-Edit mode without disconnecting from the room.
+        """
+        settings = self._get_settings()
+        if settings is not None:
+            settings.viewer_only = bool(viewer_only)
+        if viewer_only:
+            self._my_locked_uids.clear()
+        if self.is_connected:
+            self.client.send({"type": "set_role", "viewer_only": bool(viewer_only)})
+        self._redraw_viewports()
+
     # ------------------------------------------------------------------
     # BLENDER HOOKS (TIMER + DEPSGRAPH)
     # ------------------------------------------------------------------
@@ -334,7 +348,15 @@ class SyncManager:
             settings = self._get_settings()
             viewer_only = bool(getattr(settings, "viewer_only", False)) if settings else False
 
-            if not viewer_only and (self._dirty or (now - self._last_scan_ts) >= 0.45):
+            active_obj = getattr(bpy.context, "active_object", None)
+            in_live_edit = (
+                active_obj is not None
+                and getattr(active_obj, "mode", "OBJECT") == "EDIT"
+                and bool(getattr(settings, "stream_mesh_edits", True)) if settings else False
+            )
+            scan_interval = 0.2 if in_live_edit else 0.45
+
+            if not viewer_only and (self._dirty or (now - self._last_scan_ts) >= scan_interval):
                 self._sync_soft_locks()
                 self._scan_and_push_local(force=False)
                 self._last_scan_ts = now
@@ -627,6 +649,12 @@ class SyncManager:
             uid = ensure_uid(obj)
             if not self._is_locked_by_other(uid):
                 desired.add(uid)
+            # While actively editing a mesh in Edit Mode, also soft-lock its mesh data-block
+            # so teammates stay in Object Mode / Viewer-Only and watch edits cleanly in real time.
+            if getattr(obj, "mode", "OBJECT") == "EDIT" and obj.data is not None:
+                data_uid = ensure_uid(obj.data)
+                if not self._is_locked_by_other(data_uid):
+                    desired.add(data_uid)
 
         for uid in desired - self._my_locked_uids:
             self.client.send({"type": "lock_acquire", "entity_id": uid})

@@ -7,12 +7,12 @@
 ## Which File Should I Download?
 
 Download your OS zip from the **[Releases page](../../releases)**:
-* **Windows PC** → `stagesync-0.2.0-windows_x64.zip`
-* **Mac (M1 / M2 / M3 / M4 Apple Silicon)** → `stagesync-0.2.0-macos_arm64.zip`
-* **Older Intel Mac** → `stagesync-0.2.0-macos_x64.zip`
-* **Linux** → `stagesync-0.2.0-linux_x64.zip`
+* **Windows PC** → `stagesync-0.3.0-windows_x64.zip`
+* **Mac (M1 / M2 / M3 / M4 Apple Silicon)** → `stagesync-0.3.0-macos_arm64.zip`
+* **Older Intel Mac** → `stagesync-0.3.0-macos_x64.zip`
+* **Linux** → `stagesync-0.3.0-linux_x64.zip`
 
-*(Optional: `stagesync-server-0.2.0.zip` is only needed if you want to run an always-on dedicated server on a cloud VPS — regular artists can ignore it!)*
+*(Optional: `stagesync-server-0.3.0.zip` is only needed if you want to run an always-on dedicated server on a cloud VPS — regular artists can ignore it!)*
 
 ---
 
@@ -29,7 +29,7 @@ Download your OS zip from the **[Releases page](../../releases)**:
 * **Complete Cross-OS Scene & Asset Sync (All Toggleable):**
   * Collections & nested scene hierarchy
   * Objects, Transforms, Parenting & Visibility
-  * Meshes & UVs (fast bulk NumPy binary frames)
+  * **Meshes & UVs + Stream Mesh Edits Live:** Fast bulk NumPy frames + optional live Edit Mode streaming so teammates in Object Mode or Viewer-Only mode watch vertices/extrusions deform in real time (auto-caps at 50k verts for smooth heavy sculpts)
   * Materials & Shader Node Trees
   * **Textures, Large HDRIs & Movie Textures** (1 MB chunked streaming + per-room local disk cache)
   * **Custom Fonts & 3D Text (`FONT`)** (auto-sends `.ttf`/`.otf` across OSes)
@@ -41,7 +41,7 @@ Download your OS zip from the **[Releases page](../../releases)**:
   * Object Modifiers
   * Blender 5.x **Grease Pencil v3** layers, frames & strokes
 * **Smart Large-Asset Control:** Assets up to **25 MB** (adjustable) auto-download silently; huge HDRIs, videos, or linked `.blend` libraries show up under **Large Assets** with a 1-click **Get** button so teammates on slower internet stay in control.
-* **Live Collaborator Presence (`gpu` Overlay):** Colored 3D camera cones, floating names, 1-click **Jump to Teammate's View**, **Soft Object Locking**, and **Viewer-Only Mode**.
+* **Live Collaborator Presence (`gpu` Overlay):** Colored 3D camera cones, floating names, 1-click **Jump to Teammate's View**, **Soft Object Locking**, and **Live Viewer-Only ↔ Can Edit switching** (no disconnecting needed).
 
 ---
 
