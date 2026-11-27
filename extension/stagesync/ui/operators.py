@@ -1,4 +1,11 @@
-"""Blender operators for hosting, joining, pausing, resyncing, and jumping to teammate views."""
+"""
+Blender operators for StageSync v0.2.0:
+  - 1-click Iroh P2P hosting + clipboard invite links
+  - 1-click Paste & Join P2P invite
+  - Direct / LAN room hosting & joining
+  - On-demand download of deferred large assets (> auto_download_mb)
+  - Pause/Resume, Resync, Push Scene, and Jump to Teammate's View
+"""
 
 from __future__ import annotations
 
@@ -9,10 +16,76 @@ from mathutils import Matrix, Vector
 from ..core.sync_manager import get_manager
 
 
+class STAGESYNC_OT_host_p2p(bpy.types.Operator):
+    bl_idname = "stagesync.host_p2p"
+    bl_label = "Host P2P Room"
+    bl_description = "Host an encrypted Iroh P2P room and copy a shareable invite link to your clipboard"
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        s = context.window_manager.stagesync
+        mgr = get_manager()
+        try:
+            link = mgr.host_p2p_room(
+                room=s.room_name,
+                user_name=s.user_name,
+                color=tuple(s.user_color),
+                password=s.room_password,
+            )
+            context.window_manager.clipboard = link
+            self.report({"INFO"}, "P2P room live! Invite link copied to clipboard.")
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, f"Could not host P2P room: {exc}")
+            return {"CANCELLED"}
+
+
+class STAGESYNC_OT_copy_invite(bpy.types.Operator):
+    bl_idname = "stagesync.copy_invite"
+    bl_label = "Copy Invite Link"
+    bl_description = "Copy the current P2P invite link to your clipboard to share with teammates"
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        mgr = get_manager()
+        if not mgr.invite_link:
+            self.report({"WARNING"}, "No active P2P invite link")
+            return {"CANCELLED"}
+        context.window_manager.clipboard = mgr.invite_link
+        self.report({"INFO"}, "Invite link copied to clipboard!")
+        return {"FINISHED"}
+
+
+class STAGESYNC_OT_join_p2p(bpy.types.Operator):
+    bl_idname = "stagesync.join_p2p"
+    bl_label = "Join Invite Link"
+    bl_description = "Connect directly P2P to the Host using the invite link"
+
+    use_clipboard: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        s = context.window_manager.stagesync
+        mgr = get_manager()
+        link = context.window_manager.clipboard.strip() if self.use_clipboard else s.invite_link.strip()
+        if self.use_clipboard and link:
+            s.invite_link = link
+        try:
+            room = mgr.join_p2p_invite(
+                invite_text=link,
+                user_name=s.user_name,
+                color=tuple(s.user_color),
+                password=s.room_password,
+                viewer_only=s.viewer_only,
+            )
+            self.report({"INFO"}, f"Connecting P2P to room '{room}'...")
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+
+
 class STAGESYNC_OT_host_room(bpy.types.Operator):
     bl_idname = "stagesync.host_room"
-    bl_label = "Host Room"
-    bl_description = "Start a local StageSync room server inside Blender and join immediately"
+    bl_label = "Host LAN Room"
+    bl_description = "Start a local LAN/TCP StageSync room server inside Blender"
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         s = context.window_manager.stagesync
@@ -25,17 +98,17 @@ class STAGESYNC_OT_host_room(bpy.types.Operator):
                 color=tuple(s.user_color),
                 password=s.room_password,
             )
-            self.report({"INFO"}, f"Hosting StageSync room '{s.room_name}' on port {s.port}")
+            self.report({"INFO"}, f"Hosting LAN room '{s.room_name}' on port {s.port}")
             return {"FINISHED"}
         except Exception as exc:
-            self.report({"ERROR"}, f"Could not host room: {exc}")
+            self.report({"ERROR"}, f"Could not host LAN room: {exc}")
             return {"CANCELLED"}
 
 
 class STAGESYNC_OT_connect(bpy.types.Operator):
     bl_idname = "stagesync.connect"
-    bl_label = "Join Room"
-    bl_description = "Connect to an existing StageSync server and join the specified room"
+    bl_label = "Join Server"
+    bl_description = "Connect to an existing LAN or dedicated StageSync server"
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         s = context.window_manager.stagesync
@@ -59,8 +132,8 @@ class STAGESYNC_OT_connect(bpy.types.Operator):
 
 class STAGESYNC_OT_disconnect(bpy.types.Operator):
     bl_idname = "stagesync.disconnect"
-    bl_label = "Disconnect"
-    bl_description = "Leave the StageSync room (and stop embedded server if hosting)"
+    bl_label = "Leave Room"
+    bl_description = "Leave the StageSync room and cleanly stop any local P2P tunnel or server"
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         get_manager().disconnect()
@@ -76,15 +149,14 @@ class STAGESYNC_OT_toggle_pause(bpy.types.Operator):
     def execute(self, context: bpy.types.Context) -> set[str]:
         mgr = get_manager()
         mgr.is_paused = not mgr.is_paused
-        state = "paused" if mgr.is_paused else "resumed"
-        self.report({"INFO"}, f"StageSync {state}")
+        self.report({"INFO"}, f"StageSync {'paused' if mgr.is_paused else 'resumed'}")
         return {"FINISHED"}
 
 
 class STAGESYNC_OT_resync(bpy.types.Operator):
     bl_idname = "stagesync.resync"
     bl_label = "Resync Room"
-    bl_description = "Pull the latest compacted snapshot from the StageSync room server"
+    bl_description = "Pull the latest compacted snapshot from the StageSync room"
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         get_manager().request_resync()
@@ -100,6 +172,24 @@ class STAGESYNC_OT_push_scene(bpy.types.Operator):
     def execute(self, context: bpy.types.Context) -> set[str]:
         get_manager().push_full_scene_now()
         self.report({"INFO"}, "Pushed full scene to room")
+        return {"FINISHED"}
+
+
+class STAGESYNC_OT_download_blob(bpy.types.Operator):
+    bl_idname = "stagesync.download_blob"
+    bl_label = "Download Large Asset"
+    bl_description = "Download this large asset (HDRI, video, audio, or linked .blend) on demand"
+
+    blob_hash: StringProperty(default="")
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        mgr = get_manager()
+        if self.blob_hash == "*":
+            mgr.request_all_deferred_blobs()
+            self.report({"INFO"}, "Downloading all large assets...")
+        elif self.blob_hash:
+            mgr.request_deferred_blob(self.blob_hash)
+            self.report({"INFO"}, "Downloading asset...")
         return {"FINISHED"}
 
 
@@ -128,11 +218,15 @@ class STAGESYNC_OT_jump_to_peer(bpy.types.Operator):
 
 
 OPERATORS = (
+    STAGESYNC_OT_host_p2p,
+    STAGESYNC_OT_copy_invite,
+    STAGESYNC_OT_join_p2p,
     STAGESYNC_OT_host_room,
     STAGESYNC_OT_connect,
     STAGESYNC_OT_disconnect,
     STAGESYNC_OT_toggle_pause,
     STAGESYNC_OT_resync,
     STAGESYNC_OT_push_scene,
+    STAGESYNC_OT_download_blob,
     STAGESYNC_OT_jump_to_peer,
 )

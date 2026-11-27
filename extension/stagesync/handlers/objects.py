@@ -19,13 +19,14 @@ def _gp_data_collection() -> Any:
 
 DATA_COLLECTIONS = {
     "MESH": lambda: bpy.data.meshes,
+    "FONT": lambda: bpy.data.curves,
     "CAMERA": lambda: bpy.data.cameras,
     "LIGHT": lambda: bpy.data.lights,
     "ARMATURE": lambda: bpy.data.armatures,
     "GREASEPENCIL": _gp_data_collection,
 }
 
-SUPPORTED_OBJECT_TYPES = {"MESH", "EMPTY", "CAMERA", "LIGHT", "ARMATURE", "GREASEPENCIL"}
+SUPPORTED_OBJECT_TYPES = {"MESH", "FONT", "EMPTY", "CAMERA", "LIGHT", "ARMATURE", "GREASEPENCIL"}
 
 
 class ObjectHandler(BaseSyncHandler):

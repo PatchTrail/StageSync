@@ -1,47 +1,53 @@
-# StageSync — Free Open-Source Real-Time Collaboration for Blender 5.3+
+# StageSync — Free Open-Source P2P Collaboration for Blender 5.3+
 
-**StageSync** is a clean-room, open-source multiplayer collaboration extension and standalone room server built from the ground up for **Blender 5.3** (Python 3.13, native Extensions format, modern `gpu` viewport overlays).
+**StageSync** is a clean-room, free, and open-source real-time multiplayer extension for **Blender 5.3+** — built so teammates on **Windows, macOS, and Linux** can edit the same project together over the internet with a **1-click shareable invite link** (powered by **Iroh** P2P — no login, no VPS, no Tailscale, no router port forwarding).
+
+---
+
+## Which File Should I Download?
+
+Download your OS zip from the **[Releases page](../../releases)**:
+* **Windows PC** → `stagesync-0.2.0-windows_x64.zip`
+* **Mac (M1 / M2 / M3 / M4 Apple Silicon)** → `stagesync-0.2.0-macos_arm64.zip`
+* **Older Intel Mac** → `stagesync-0.2.0-macos_x64.zip`
+* **Linux** → `stagesync-0.2.0-linux_x64.zip`
+
+*(Optional: `stagesync-server-0.2.0.zip` is only needed if you want to run an always-on dedicated server on a cloud VPS — regular artists can ignore it!)*
+
+---
+
+## Quick Start (30 Seconds)
+1. Drag and drop your `.zip` directly into **Blender 5.3** *(or **Edit → Preferences → Get Extensions → Install from Disk**)*.
+2. Press **`N`** in the 3D Viewport and open the **`StageSync`** tab.
+3. **Host:** Click **Host P2P Room & Copy Link** — paste the `stagesync://p2p/...` link to teammates.
+4. **Teammates:** Click **Paste & Join** — works across Windows, Mac, and Linux immediately!
 
 ---
 
 ## Features
-* **1-Click Host or Join:** Click **Host Room** right inside Blender for instant LAN/VPN sessions, or run the lightweight standalone Python server (`server/`) on any VPS or home PC.
-* **Real-Time Scene Sync (All Toggleable):**
+* **Direct Encrypted P2P (Iroh `dumbpipe`):** Automatic NAT hole punching + seamless encrypted relay fallback, zero accounts or logins, plus classic **Direct / LAN Server** mode for local studios or dedicated VPS hosting.
+* **Complete Cross-OS Scene & Asset Sync (All Toggleable):**
   * Collections & nested scene hierarchy
   * Objects, Transforms, Parenting & Visibility
   * Meshes & UVs (fast bulk NumPy binary frames)
   * Materials & Shader Node Trees
-  * **Auto-Sending Texture Images** (SHA-256 deduplicated so everyone sees identical textures with zero missing pink images)
+  * **Textures, Large HDRIs & Movie Textures** (1 MB chunked streaming + per-room local disk cache)
+  * **Custom Fonts & 3D Text (`FONT`)** (auto-sends `.ttf`/`.otf` across OSes)
+  * **Audio / Sound Clips** (`bpy.data.sounds`)
+  * **Linked External `.blend` Libraries** (Auto-Sync OS path remapping + Shared-Folder mode for Drive/Dropbox/Syncthing)
   * Cameras & Lights (including Active Camera)
   * Blender 5.x **Slotted Actions / ChannelBags** animation keyframes + optional timeline frame sync
   * Armatures (EditBones) & Pose Bones
   * Object Modifiers
   * Blender 5.x **Grease Pencil v3** layers, frames & strokes
-* **Live Collaborator Presence (`gpu` Overlay):** Colored 3D wireframe camera cones, floating teammate names, and 1-click **"Jump to Teammate's View"**.
-* **Soft Object Locking & Viewer-Only Mode:** Automatically soft-locks selected objects to prevent accidental overwrites and lets art directors/reviewers fly around safely without mutating the scene.
-* **Compacted Late-Joiner Snapshots:** Anyone joining mid-session immediately gets the clean latest state of the room.
-
----
-
-## Quick Install (Blender 5.3)
-1. Download **`stagesync-0.1.0.zip`** from the [Releases page](../../releases).
-2. Drag and drop the `.zip` into Blender 5.3 *(or **Edit -> Preferences -> Get Extensions -> Install from Disk**)*.
-3. Press **`N`** in the 3D Viewport -> open the **`StageSync`** tab.
-4. Click **Host Room** (or enter a server IP & room name and click **Join Room**).
-
----
-
-## Running the Standalone Server (Optional — MIT Licensed)
-Requires Python 3.11+ with **zero external packages**:
-```bash
-cd server
-python -m stagesync_server --host 0.0.0.0 --port 8765
-```
+* **Smart Large-Asset Control:** Assets up to **25 MB** (adjustable) auto-download silently; huge HDRIs, videos, or linked `.blend` libraries show up under **Large Assets** with a 1-click **Get** button so teammates on slower internet stay in control.
+* **Live Collaborator Presence (`gpu` Overlay):** Colored 3D camera cones, floating names, 1-click **Jump to Teammate's View**, **Soft Object Locking**, and **Viewer-Only Mode**.
 
 ---
 
 ## Licensing
 * **Blender Extension (`extension/`):** `GPL-3.0-or-later`
-* **Room Server & Wire Protocol (`server/`):** `MIT` (free to connect non-GPL apps, game engines, or web viewers)
+* **Standalone Room Server & Wire Protocol (`server/`):** `MIT`
+* **Bundled Iroh `dumbpipe` Binary:** `MIT OR Apache-2.0` (`n0-computer/dumbpipe`)
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) to add new sync handlers or iterate on StageSync!

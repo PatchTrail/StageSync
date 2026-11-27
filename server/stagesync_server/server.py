@@ -1,20 +1,24 @@
 """
-StageSync Pure-Python Asyncio Room Server (MIT License).
+StageSync Pure-Python Asyncio Room Server (MIT License, v0.2.0).
 
-Supports both:
-  1. Standalone headless server (`python -m stagesync_server`)
-  2. Embedded background thread server (`ThreadedStageSyncServer`) for 1-click "Host Room" in Blender.
+Supports:
+  1. Standalone headless dedicated server (`python -m stagesync_server`)
+  2. Embedded background thread server (`ThreadedStageSyncServer`) used by
+     Blender's 1-click "Host P2P Room" (paired with Iroh `dumbpipe`) or LAN Host.
+  3. Chunked binary blob streaming (1 MB chunks) + lightweight `blob_announce`
+     notifications so teammates only download files above their threshold on demand.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
-from .protocol import PROTOCOL_VERSION, Frame, read_frame, sha256_hex, write_frame
+from .protocol import BLOB_CHUNK_SIZE, PROTOCOL_VERSION, Frame, read_frame, sha256_hex, write_frame
 from .room import PeerInfo, Room, RoomManager
 
 
@@ -22,6 +26,8 @@ log = logging.getLogger("stagesync.server")
 
 
 class _ClientConn:
+    """Serialized writer wrapper ensuring concurrent broadcasts never interleave bytes."""
+
     def __init__(self, client_id: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.client_id = client_id
         self.reader = reader
@@ -96,6 +102,68 @@ class StageSyncServer:
             except Exception:
                 conn.close()
 
+    async def _send_snapshot(self, conn: _ClientConn, room: Room) -> None:
+        """
+        Send a compacted room snapshot to a newly joined (or resyncing) peer.
+        Blobs are announced with their hash + byte size first; the client decides
+        whether to auto-pull each blob (<= threshold) or defer it for 1-click download.
+        """
+        announcements = room.list_blob_announcements()
+        entities = room.ordered_snapshot()
+        await conn.send(
+            {
+                "type": "snapshot_begin",
+                "revision": room.revision,
+                "blob_count": len(announcements),
+                "entity_count": len(entities),
+            }
+        )
+        for ann in announcements:
+            await conn.send(
+                {
+                    "type": "blob_announce",
+                    "blob_hash": ann["blob_hash"],
+                    "size": ann["size"],
+                    "meta": ann["meta"],
+                    "snapshot": True,
+                }
+            )
+        for ent in entities:
+            await conn.send(
+                {
+                    "type": "upsert",
+                    "entity_type": ent.entity_type,
+                    "entity_id": ent.entity_id,
+                    "revision": ent.revision,
+                    "sender": ent.updated_by,
+                    "snapshot": True,
+                    "data": ent.data,
+                },
+                ent.binary,
+            )
+        await conn.send({"type": "snapshot_end", "revision": room.revision})
+
+    async def _stream_blob_to_client(self, conn: _ClientConn, blob_hash: str, meta: Dict[str, Any], raw: bytes) -> None:
+        """Stream a stored binary asset to one client in 1 MB chunks so live frames interleave smoothly."""
+        total_size = len(raw)
+        total_chunks = max(1, math.ceil(total_size / BLOB_CHUNK_SIZE))
+        for idx in range(total_chunks):
+            start = idx * BLOB_CHUNK_SIZE
+            chunk = raw[start : start + BLOB_CHUNK_SIZE]
+            await conn.send(
+                {
+                    "type": "blob_chunk",
+                    "blob_hash": blob_hash,
+                    "index": idx,
+                    "total": total_chunks,
+                    "size": total_size,
+                    "meta": meta if idx == 0 else {},
+                },
+                chunk,
+            )
+            # Yield control between chunks so viewport presence & object moves stay responsive.
+            await asyncio.sleep(0)
+
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         client_id = uuid.uuid4().hex[:12]
         conn = _ClientConn(client_id, reader, writer)
@@ -140,40 +208,17 @@ class StageSyncServer:
                 }
             )
 
-            # 2. Send compacted room snapshot (blobs first, then dependency-ordered entities)
-            await conn.send(
-                {
-                    "type": "snapshot_begin",
-                    "revision": room.revision,
-                    "blob_count": len(room.blobs),
-                    "entity_count": len(room.entities),
-                }
-            )
-            for b_hash, (b_meta, b_raw) in list(room.blobs.items()):
-                await conn.send({"type": "blob_data", "blob_hash": b_hash, "meta": b_meta}, b_raw)
-            for ent in room.ordered_snapshot():
-                await conn.send(
-                    {
-                        "type": "upsert",
-                        "entity_type": ent.entity_type,
-                        "entity_id": ent.entity_id,
-                        "revision": ent.revision,
-                        "sender": ent.updated_by,
-                        "snapshot": True,
-                        "data": ent.data,
-                    },
-                    ent.binary,
-                )
-            await conn.send({"type": "snapshot_end", "revision": room.revision})
+            # 2. Send compacted room snapshot
+            await self._send_snapshot(conn, room)
 
-            # 3. Notify other peers of updated roster
+            # 3. Notify peers of the updated collaborator roster
             await self._broadcast(
                 room,
                 {"type": "peers", "peers": room.peer_list(), "locks": dict(room.locks)},
                 exclude_client=client_id,
             )
 
-            # 4. Message loop
+            # 4. Main per-client message loop
             while True:
                 frame = await read_frame(reader)
                 if frame is None:
@@ -258,17 +303,47 @@ class StageSyncServer:
             )
 
         elif mtype == "blob_put":
+            # Single-frame upload (kept for compact small assets & backwards compatibility)
             peer = room.peers.get(conn.client_id)
             if peer and peer.viewer_only:
                 return
             blob_hash = str(hdr.get("blob_hash") or sha256_hex(frame.binary))
             meta = hdr.get("meta") if isinstance(hdr.get("meta"), dict) else {}
-            is_new = room.put_blob(blob_hash, meta, frame.binary)
-            if is_new:
+            if room.put_blob(blob_hash, meta, frame.binary):
                 await self._broadcast(
                     room,
-                    {"type": "blob_data", "blob_hash": blob_hash, "meta": meta, "sender": conn.client_id},
-                    frame.binary,
+                    {
+                        "type": "blob_announce",
+                        "blob_hash": blob_hash,
+                        "size": len(frame.binary),
+                        "meta": meta,
+                        "sender": conn.client_id,
+                    },
+                    exclude_client=conn.client_id,
+                )
+
+        elif mtype == "blob_put_chunk":
+            # Chunked upload (1 MB frames) for large HDRIs, movies, audio, and linked .blend files
+            peer = room.peers.get(conn.client_id)
+            if peer and peer.viewer_only:
+                return
+            blob_hash = str(hdr.get("blob_hash", ""))
+            index = int(hdr.get("index", 0))
+            total = int(hdr.get("total", 1))
+            meta = hdr.get("meta") if isinstance(hdr.get("meta"), dict) else {}
+            if not blob_hash:
+                return
+            completed, final_meta, total_size = room.put_blob_chunk(blob_hash, index, total, meta, frame.binary)
+            if completed and final_meta is not None:
+                await self._broadcast(
+                    room,
+                    {
+                        "type": "blob_announce",
+                        "blob_hash": blob_hash,
+                        "size": total_size,
+                        "meta": final_meta,
+                        "sender": conn.client_id,
+                    },
                     exclude_client=conn.client_id,
                 )
 
@@ -277,7 +352,7 @@ class StageSyncServer:
             found = room.get_blob(blob_hash)
             if found is not None:
                 b_meta, b_raw = found
-                await conn.send({"type": "blob_data", "blob_hash": blob_hash, "meta": b_meta}, b_raw)
+                await self._stream_blob_to_client(conn, blob_hash, b_meta, b_raw)
 
         elif mtype == "lock_acquire":
             eid = str(hdr.get("entity_id", ""))
@@ -298,40 +373,16 @@ class StageSyncServer:
                 await self._broadcast(room, {"type": "locks_state", "locks": dict(room.locks)})
 
         elif mtype == "presence":
-            # Ephemeral viewport frustum, selected objects & active timeline frame
             payload = dict(hdr)
             payload["sender"] = conn.client_id
             await self._broadcast(room, payload, exclude_client=conn.client_id)
 
         elif mtype == "resync_request":
-            await conn.send(
-                {
-                    "type": "snapshot_begin",
-                    "revision": room.revision,
-                    "blob_count": len(room.blobs),
-                    "entity_count": len(room.entities),
-                }
-            )
-            for b_hash, (b_meta, b_raw) in list(room.blobs.items()):
-                await conn.send({"type": "blob_data", "blob_hash": b_hash, "meta": b_meta}, b_raw)
-            for ent in room.ordered_snapshot():
-                await conn.send(
-                    {
-                        "type": "upsert",
-                        "entity_type": ent.entity_type,
-                        "entity_id": ent.entity_id,
-                        "revision": ent.revision,
-                        "sender": ent.updated_by,
-                        "snapshot": True,
-                        "data": ent.data,
-                    },
-                    ent.binary,
-                )
-            await conn.send({"type": "snapshot_end", "revision": room.revision})
+            await self._send_snapshot(conn, room)
 
 
 class ThreadedStageSyncServer:
-    """Runs StageSyncServer in a background daemon thread (ideal for Blender's Host Room button)."""
+    """Runs StageSyncServer in a background daemon thread (ideal for Blender's Host buttons)."""
 
     def __init__(self, host: str = "0.0.0.0", port: int = 8765) -> None:
         self.host = host

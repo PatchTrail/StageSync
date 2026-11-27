@@ -1,8 +1,12 @@
 """
-StageSync Blender Sync Coordinator.
+StageSync Blender Sync Coordinator (v0.2.0).
 
-Bridges Blender's main thread (depsgraph + lightweight 10Hz timer) with the
-non-blocking background asyncio client and optional embedded room host server.
+Orchestrates:
+  - Direct P2P internet rooms via Iroh (`dumbpipe`) with shareable invite links
+  - Direct LAN / dedicated server connections
+  - Chunked binary asset streaming, local per-room caching, and deferred large-asset pulls
+  - Dependency-ordered sync across all 15 modular Blender 5.3 handlers with echo-loop guard
+  - Soft object locking and real-time viewport presence
 """
 
 from __future__ import annotations
@@ -12,13 +16,13 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import bpy
-from mathutils import Matrix, Vector
 
 from ..handlers import create_default_handlers, handlers_by_type
 from ..handlers.base import SyncContext
 from ..handlers.objects import SUPPORTED_OBJECT_TYPES
+from .blobs import BlobCache
 from .client import StageSyncClient
-from .protocol import Frame
+from .p2p import IrohP2PBridge, decode_invite_link, encode_invite_link
 from .registry import SyncRegistry, ensure_uid, payload_digest
 from .server import ThreadedStageSyncServer
 
@@ -27,28 +31,33 @@ log = logging.getLogger("stagesync.manager")
 
 
 class SyncManager:
+    """Singleton controller bridging Blender's main thread and StageSync networking."""
+
     def __init__(self) -> None:
         self.server: Optional[ThreadedStageSyncServer] = None
+        self.p2p = IrohP2PBridge()
         self.client = StageSyncClient()
         self.registry = SyncRegistry()
+        self.blobs = BlobCache()
         self.handlers = create_default_handlers()
         self.handler_map = handlers_by_type(self.handlers)
 
         self.is_hosting: bool = False
+        self.is_p2p: bool = False
         self.is_connected: bool = False
         self.is_paused: bool = False
         self.status_message: str = "Disconnected"
         self.last_error: str = ""
         self.room_name: str = ""
         self.client_id: str = ""
+        self.invite_link: str = ""
 
-        # Peer roster & ephemeral presence data
+        # Live collaborator state
         self.peers: Dict[str, Dict[str, Any]] = {}
-        # entity_id -> holder client_id
         self.locks: Dict[str, str] = {}
-        # client_id -> {view_matrix, view_pos, look_at, selected_uids, frame, ts}
         self.peer_presence: Dict[str, Dict[str, Any]] = {}
 
+        # Internal sync bookkeeping
         self._my_locked_uids: Set[str] = set()
         self._applying_remote: bool = False
         self._in_snapshot: bool = False
@@ -58,14 +67,96 @@ class SyncManager:
         self._last_presence_ts: float = 0.0
         self._timer_registered: bool = False
         self._depsgraph_hooked: bool = False
-        self._last_synced_frame: Optional[int] = None
+        # Latest remote upserts keyed by (entity_type, entity_id) so dependent items
+        # (e.g. a Material waiting on a deferred Image) can cleanly re-link once downloaded.
+        self._recent_remote_entities: Dict[Tuple[str, str], Tuple[Dict[str, Any], bytes]] = {}
 
-    # ------------------------------------------------------------------
-    # LIFECYCLE (HOST / CONNECT / DISCONNECT)
-    # ------------------------------------------------------------------
     def _get_settings(self) -> Any:
         wm = getattr(bpy.context, "window_manager", None)
         return getattr(wm, "stagesync", None) if wm is not None else None
+
+    # ------------------------------------------------------------------
+    # LIFECYCLE: P2P HOST, P2P JOIN, LAN HOST, DIRECT JOIN, DISCONNECT
+    # ------------------------------------------------------------------
+    def host_p2p_room(
+        self,
+        room: str,
+        user_name: str,
+        color: Tuple[float, float, float],
+        password: str = "",
+    ) -> str:
+        """
+        Start an embedded local StageSync server + Iroh P2P tunnel, connect locally,
+        and return a shareable `stagesync://p2p/...` invite link for teammates.
+        """
+        if not getattr(bpy.app, "online_access", True):
+            raise RuntimeError(
+                "Blender is in Offline Mode (Preferences -> System -> Allow Online Access is off)."
+            )
+
+        self.disconnect()
+        # Bind embedded server strictly to localhost; external access enters via encrypted Iroh P2P.
+        srv = ThreadedStageSyncServer(host="127.0.0.1", port=0)
+        srv.start()
+        self.server = srv
+        try:
+            ticket = self.p2p.start_host(srv.bound_port)
+        except Exception:
+            srv.stop()
+            self.server = None
+            raise
+
+        self.is_hosting = True
+        self.is_p2p = True
+        self.invite_link = encode_invite_link(ticket, room, password_required=bool(password))
+        self.connect(
+            host="127.0.0.1",
+            port=srv.bound_port,
+            room=room,
+            user_name=user_name,
+            color=color,
+            password=password,
+            viewer_only=False,
+            _preserve_host_state=True,
+        )
+        return self.invite_link
+
+    def join_p2p_invite(
+        self,
+        invite_text: str,
+        user_name: str,
+        color: Tuple[float, float, float],
+        password: str = "",
+        viewer_only: bool = False,
+    ) -> str:
+        """
+        Decode a `stagesync://p2p/...` invite link, open a local Iroh P2P tunnel to the
+        Host, and join the room automatically. Returns the joined room name.
+        """
+        if not getattr(bpy.app, "online_access", True):
+            raise RuntimeError(
+                "Blender is in Offline Mode (Preferences -> System -> Allow Online Access is off)."
+            )
+
+        ticket, room_name, pw_req = decode_invite_link(invite_text)
+        if pw_req and not password:
+            raise RuntimeError("This invite requires a Room Password — enter it in the Password box first.")
+
+        self.disconnect()
+        local_port = self.p2p.start_client(ticket)
+        self.is_p2p = True
+        self.invite_link = invite_text.strip()
+        self.connect(
+            host="127.0.0.1",
+            port=local_port,
+            room=room_name,
+            user_name=user_name,
+            color=color,
+            password=password,
+            viewer_only=viewer_only,
+            _preserve_host_state=True,
+        )
+        return room_name
 
     def host_and_connect(
         self,
@@ -76,11 +167,13 @@ class SyncManager:
         password: str = "",
         bind_host: str = "0.0.0.0",
     ) -> None:
+        """Start an embedded LAN/TCP StageSync server and join immediately."""
         self.disconnect()
         srv = ThreadedStageSyncServer(host=bind_host, port=port)
         srv.start()
         self.server = srv
         self.is_hosting = True
+        self.is_p2p = False
         self.connect(
             host="127.0.0.1",
             port=srv.bound_port,
@@ -89,6 +182,7 @@ class SyncManager:
             color=color,
             password=password,
             viewer_only=False,
+            _preserve_host_state=True,
         )
 
     def connect(
@@ -100,15 +194,20 @@ class SyncManager:
         color: Tuple[float, float, float],
         password: str = "",
         viewer_only: bool = False,
+        _preserve_host_state: bool = False,
     ) -> None:
-        # Respect Blender 5.x global online access setting for remote hosts
         is_local = host.strip().lower() in ("127.0.0.1", "localhost", "::1")
         if not is_local and not getattr(bpy.app, "online_access", True):
             raise RuntimeError(
                 "Blender is in Offline Mode (Preferences -> System -> Allow Online Access is off)."
             )
 
+        if not _preserve_host_state:
+            self.disconnect()
+
         self.registry.clear()
+        self.blobs.reset_for_room(room)
+        self._recent_remote_entities.clear()
         self.peers.clear()
         self.locks.clear()
         self.peer_presence.clear()
@@ -116,7 +215,9 @@ class SyncManager:
         self.last_error = ""
         self.is_paused = False
         self.room_name = room
-        self.status_message = f"Connecting to {host}:{port}..."
+        self.status_message = (
+            f"Connecting P2P to '{room}'..." if self.is_p2p else f"Connecting to {host}:{port}..."
+        )
 
         self.client.connect(
             host=host,
@@ -137,18 +238,24 @@ class SyncManager:
             except Exception:
                 pass
         self.client.disconnect()
+        self.p2p.stop()
         if self.server is not None:
             self.server.stop()
             self.server = None
         self.is_hosting = False
+        self.is_p2p = False
         self.is_connected = False
         self.is_paused = False
         self.client_id = ""
+        self.invite_link = ""
         self.peers.clear()
         self.locks.clear()
         self.peer_presence.clear()
         self._my_locked_uids.clear()
         self.registry.clear()
+        self._recent_remote_entities.clear()
+        self.blobs.deferred.clear()
+        self.blobs.pending_entities.clear()
         self.status_message = "Disconnected"
         self._redraw_viewports()
 
@@ -157,12 +264,24 @@ class SyncManager:
             self.client.send({"type": "resync_request"})
 
     def push_full_scene_now(self) -> None:
-        """Force-push all enabled local Blender data-blocks to the room."""
         if not self.is_connected or self.is_paused:
             return
         self.registry.digests.clear()
         self._dirty = True
         self._scan_and_push_local(force=True)
+
+    def request_deferred_blob(self, blob_hash: str) -> None:
+        """Manually pull a large asset that exceeded `auto_download_mb`."""
+        if not self.is_connected or not blob_hash:
+            return
+        self.blobs.mark_download_started(blob_hash)
+        self.client.send({"type": "blob_get", "blob_hash": blob_hash})
+        self._redraw_viewports()
+
+    def request_all_deferred_blobs(self) -> None:
+        for b_hash, item in list(self.blobs.deferred.items()):
+            if not item.downloading:
+                self.request_deferred_blob(b_hash)
 
     # ------------------------------------------------------------------
     # BLENDER HOOKS (TIMER + DEPSGRAPH)
@@ -194,19 +313,16 @@ class SyncManager:
             self._dirty = True
 
     def _make_ctx(self) -> SyncContext:
-        def _send_blob(blob_hash: str, meta: Dict[str, Any], raw: bytes) -> None:
-            self.client.send({"type": "blob_put", "blob_hash": blob_hash, "meta": meta}, raw)
-
         return SyncContext(
             scene=bpy.context.scene,
             registry=self.registry,
+            blobs=self.blobs,
             settings=self._get_settings(),
-            send_blob=_send_blob,
+            send_frame=self.client.send,
         )
 
     def _tick(self) -> Optional[float]:
         if not self.client.is_running and not self.is_connected:
-            # Drain any final disconnect frame then unregister
             self._process_inbox()
             self._timer_registered = False
             return None
@@ -250,28 +366,56 @@ class SyncManager:
                 self.room_name = str(hdr.get("room", self.room_name))
                 self._update_peers(hdr.get("peers", []))
                 self.locks = dict(hdr.get("locks", {}))
-                self.status_message = f"Connected to '{self.room_name}'"
+                mode_tag = "P2P" if self.is_p2p else "Room"
+                self.status_message = f"{mode_tag} '{self.room_name}' ({len(self.peers)} online)"
                 need_redraw = True
 
             elif mtype == "snapshot_begin":
                 self._in_snapshot = True
                 self._snapshot_entity_count = int(hdr.get("entity_count", 0))
-                self.status_message = f"Syncing room '{self.room_name}'..."
+                self.status_message = f"Syncing '{self.room_name}'..."
 
             elif mtype == "snapshot_end":
                 self._in_snapshot = False
-                self.status_message = f"Connected to '{self.room_name}' ({len(self.peers)} online)"
+                mode_tag = "P2P" if self.is_p2p else "Room"
+                self.status_message = f"{mode_tag} '{self.room_name}' ({len(self.peers)} online)"
                 settings = self._get_settings()
                 viewer_only = bool(getattr(settings, "viewer_only", False)) if settings else False
-                # If room was brand new (empty), seed it with our current scene!
                 if self._snapshot_entity_count == 0 and not viewer_only:
                     self._scan_and_push_local(force=True)
                 need_redraw = True
 
-            elif mtype == "blob_data":
+            elif mtype == "blob_announce":
                 b_hash = str(hdr.get("blob_hash", ""))
+                size = int(hdr.get("size", 0))
+                meta = hdr.get("meta") if isinstance(hdr.get("meta"), dict) else {}
+                auto_mb = float(getattr(ctx.settings, "auto_download_mb", 25.0)) if ctx.settings else 25.0
+                if b_hash and self.blobs.handle_announcement(b_hash, size, meta, auto_mb):
+                    self.client.send({"type": "blob_get", "blob_hash": b_hash})
+                need_redraw = True
+
+            elif mtype == "blob_chunk":
+                b_hash = str(hdr.get("blob_hash", ""))
+                idx = int(hdr.get("index", 0))
+                total = int(hdr.get("total", 1))
+                meta = hdr.get("meta") if isinstance(hdr.get("meta"), dict) else {}
+                try:
+                    completed = self.blobs.receive_chunk(b_hash, idx, total, meta, frame.binary)
+                except Exception as exc:
+                    self.last_error = f"Asset download error: {exc}"
+                    completed = None
+                if completed is not None:
+                    self._on_blob_ready(b_hash, ctx)
+                need_redraw = True
+
+            elif mtype == "blob_data":
+                # Backwards-compatible single-frame blob delivery
+                b_hash = str(hdr.get("blob_hash", ""))
+                meta = hdr.get("meta") if isinstance(hdr.get("meta"), dict) else {}
                 if b_hash and frame.binary:
-                    self.registry.store_blob(b_hash, frame.binary)
+                    self.blobs.store_bytes(b_hash, frame.binary, meta)
+                    self._on_blob_ready(b_hash, ctx)
+                    need_redraw = True
 
             elif mtype == "upsert":
                 self._apply_remote_upsert(hdr, frame.binary, ctx)
@@ -288,7 +432,8 @@ class SyncManager:
                 if left_id:
                     self.peer_presence.pop(str(left_id), None)
                 if self.is_connected:
-                    self.status_message = f"Connected to '{self.room_name}' ({len(self.peers)} online)"
+                    mode_tag = "P2P" if self.is_p2p else "Room"
+                    self.status_message = f"{mode_tag} '{self.room_name}' ({len(self.peers)} online)"
                 need_redraw = True
 
             elif mtype == "locks_state":
@@ -296,8 +441,7 @@ class SyncManager:
                 need_redraw = True
 
             elif mtype == "lock_denied":
-                reason = str(hdr.get("reason", "Object is locked by another teammate"))
-                self.last_error = reason
+                self.last_error = str(hdr.get("reason", "Object is locked by a teammate"))
                 need_redraw = True
 
             elif mtype == "presence":
@@ -311,7 +455,6 @@ class SyncManager:
                         "frame": hdr.get("frame"),
                         "ts": time.monotonic(),
                     }
-                    # Optional shared timeline playback sync
                     settings = self._get_settings()
                     if settings and getattr(settings, "sync_timeline", False):
                         remote_frame = hdr.get("frame")
@@ -319,7 +462,6 @@ class SyncManager:
                             self._applying_remote = True
                             try:
                                 ctx.scene.frame_set(remote_frame)
-                                self._last_synced_frame = remote_frame
                             finally:
                                 self._applying_remote = False
                     need_redraw = True
@@ -343,6 +485,34 @@ class SyncManager:
         if need_redraw:
             self._redraw_viewports()
 
+    def _on_blob_ready(self, blob_hash: str, ctx: SyncContext) -> None:
+        """
+        Re-apply any entities that were waiting on `blob_hash` (e.g. an Image, Font,
+        Sound, or Library) and then re-link downstream Materials / TextCurves that
+        referenced those newly loaded assets.
+        """
+        waiting = self.blobs.pop_pending_entities(blob_hash)
+        if not waiting:
+            return
+        relinked_types: Set[str] = set()
+        for etype, eid, data, binary in waiting:
+            self._apply_remote_upsert(
+                {"entity_type": etype, "entity_id": eid, "data": data}, binary, ctx
+            )
+            relinked_types.add(etype)
+
+        # Re-link Materials if an Image just arrived, or TextCurves if a Font just arrived
+        dependent_map = {"image": "material", "font": "text_curve"}
+        for src_type in relinked_types:
+            dep_type = dependent_map.get(src_type)
+            if not dep_type:
+                continue
+            for (etype, eid), (edata, ebin) in list(self._recent_remote_entities.items()):
+                if etype == dep_type:
+                    self._apply_remote_upsert(
+                        {"entity_type": etype, "entity_id": eid, "data": edata}, ebin, ctx
+                    )
+
     def _update_peers(self, peer_list: List[Dict[str, Any]]) -> None:
         self.peers = {str(p["client_id"]): p for p in peer_list if "client_id" in p}
 
@@ -354,13 +524,20 @@ class SyncManager:
         if handler is None or not isinstance(data, dict) or not handler.is_enabled(ctx.settings):
             return
 
+        self._recent_remote_entities[(etype, eid)] = (data, binary)
+
         self._applying_remote = True
         try:
-            handler.apply(eid, data, binary, ctx)
-            # Re-hash applied state to prevent echoing it back on next scan
+            applied = handler.apply(eid, data, binary, ctx)
+            # If this entity references a blob that is still streaming or deferred,
+            # queue it so it automatically applies the instant the blob finishes!
+            b_hash = str(data.get("blob_hash", ""))
+            if applied is None and b_hash:
+                self.blobs.defer_entity_for_blob(b_hash, etype, eid, data, binary)
+                return
+
             digest = payload_digest(data, binary)
             self.registry.mark_synced(etype, eid, digest)
-            # Also cache local re-serialization digest if available so rounding never triggers echo
             item = handler.find_by_uid(eid)
             if item is not None:
                 res = handler.serialize(item, ctx)
@@ -375,6 +552,7 @@ class SyncManager:
     def _apply_remote_delete(self, hdr: Dict[str, Any], ctx: SyncContext) -> None:
         etype = str(hdr.get("entity_type", ""))
         eid = str(hdr.get("entity_id", ""))
+        self._recent_remote_entities.pop((etype, eid), None)
         handler = self.handler_map.get(etype)
         if handler is None or not handler.is_enabled(ctx.settings):
             return
@@ -427,7 +605,6 @@ class SyncManager:
                     log.exception("Failed serializing %s: %s", handler.entity_type, exc)
                     self.last_error = f"Sync {handler.entity_type} warning: {exc}"
 
-            # Detect deleted entities of this type
             if not force:
                 for known_uid in list(self.registry.known_ids_of_type(handler.entity_type)):
                     if known_uid not in seen_uids and not self._is_locked_by_other(known_uid):

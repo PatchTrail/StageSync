@@ -1,5 +1,13 @@
 """
-StageSync Room State, Compacted Snapshot, Soft Locks & Deduplicated Blob Store (MIT License).
+StageSync Room State, Compacted Snapshot, Soft Locks & Chunked Blob Store (MIT License).
+
+Each `Room` holds the latest authoritative state of a collaborative session:
+  - `entities`: compacted map of (entity_type, entity_id) -> latest revision/payload,
+    so late joiners only receive the current state (never thousands of stale edits).
+  - `locks`: lightweight soft locks (`entity_id -> client_id`) that prevent two artists
+    from clobbering the same mesh/object simultaneously.
+  - `blobs`: SHA-256 deduplicated binary store for images, fonts, sounds, and linked
+    `.blend` libraries, supporting 1 MB chunked upload assembly.
 """
 
 from __future__ import annotations
@@ -10,11 +18,13 @@ import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from .protocol import SYNC_ORDER
+from .protocol import SYNC_ORDER, sha256_hex
 
 
 @dataclass
 class PeerInfo:
+    """Metadata describing one connected participant in a room."""
+
     client_id: str
     name: str
     color: Tuple[float, float, float]
@@ -32,6 +42,8 @@ class PeerInfo:
 
 @dataclass
 class StoredEntity:
+    """Latest compacted state of a single synced Blender data-block."""
+
     entity_type: str
     entity_id: str
     revision: int
@@ -39,6 +51,16 @@ class StoredEntity:
     binary: bytes = b""
     updated_by: str = ""
     updated_at: float = field(default_factory=time.time)
+
+
+@dataclass
+class _PendingBlobUpload:
+    """Tracks in-flight 1 MB chunks until an uploaded asset is complete."""
+
+    blob_hash: str
+    total_chunks: int
+    meta: Dict[str, Any]
+    chunks: Dict[int, bytes] = field(default_factory=dict)
 
 
 class Room:
@@ -49,12 +71,14 @@ class Room:
         self._password_hash = self._hash_pw(password) if password else ""
         self.revision: int = 0
         self.peers: Dict[str, PeerInfo] = {}
-        # (entity_type, entity_id) -> StoredEntity (compacted latest state)
+        # (entity_type, entity_id) -> compacted latest StoredEntity
         self.entities: Dict[Tuple[str, str], StoredEntity] = {}
         # entity_id -> holder client_id (soft lock)
         self.locks: Dict[str, str] = {}
         # sha256 -> (meta_dict, raw_bytes)
         self.blobs: Dict[str, Tuple[Dict[str, Any], bytes]] = {}
+        # sha256 -> in-flight chunked upload
+        self._pending_blobs: Dict[str, _PendingBlobUpload] = {}
 
     @staticmethod
     def _hash_pw(password: str) -> str:
@@ -69,7 +93,7 @@ class Room:
         self.peers[peer.client_id] = peer
 
     def remove_peer(self, client_id: str) -> List[str]:
-        """Remove peer and release all soft locks they held. Returns released entity IDs."""
+        """Remove a disconnecting peer and automatically free all soft locks they held."""
         self.peers.pop(client_id, None)
         released = [eid for eid, holder in self.locks.items() if holder == client_id]
         for eid in released:
@@ -79,6 +103,7 @@ class Room:
     def peer_list(self) -> List[Dict[str, Any]]:
         return [p.to_dict() for p in self.peers.values()]
 
+    # --- Soft Locking ---
     def acquire_lock(self, client_id: str, entity_id: str) -> Tuple[bool, Optional[str]]:
         peer = self.peers.get(client_id)
         if peer and peer.viewer_only:
@@ -111,6 +136,7 @@ class Room:
             return False, f"Entity '{entity_id}' is soft-locked by {holder_name}"
         return True, ""
 
+    # --- Entity CRUD ---
     def upsert(
         self,
         client_id: str,
@@ -148,15 +174,63 @@ class Room:
         self.revision += 1
         return True, self.revision, ""
 
+    # --- Deduplicated Binary Blobs (Single-Frame & Chunked Streaming) ---
     def put_blob(self, blob_hash: str, meta: Dict[str, Any], raw: bytes) -> bool:
-        """Store blob if not already present. Returns True if newly stored."""
+        """Store a complete blob if not already cached. Returns True when newly added."""
         if blob_hash in self.blobs:
             return False
         self.blobs[blob_hash] = (meta, raw)
+        self._pending_blobs.pop(blob_hash, None)
         return True
+
+    def put_blob_chunk(
+        self,
+        blob_hash: str,
+        index: int,
+        total: int,
+        meta: Dict[str, Any],
+        chunk: bytes,
+    ) -> Tuple[bool, Optional[Dict[str, Any]], int]:
+        """
+        Receive one chunk of a streamed asset upload.
+        Returns (completed_and_newly_stored, final_meta, total_size_bytes).
+        """
+        if blob_hash in self.blobs:
+            # Already stored from an earlier upload; deduplicate silently.
+            return False, None, 0
+        if total < 1 or index < 0 or index >= total:
+            raise ValueError(f"Invalid blob chunk index {index}/{total}")
+
+        pending = self._pending_blobs.get(blob_hash)
+        if pending is None or pending.total_chunks != total:
+            pending = _PendingBlobUpload(blob_hash=blob_hash, total_chunks=total, meta=dict(meta))
+            self._pending_blobs[blob_hash] = pending
+        elif meta:
+            pending.meta.update(meta)
+
+        pending.chunks[index] = chunk
+        if len(pending.chunks) < pending.total_chunks:
+            return False, None, 0
+
+        # Reassemble all chunks in strict index order and verify SHA-256 integrity.
+        assembled = b"".join(pending.chunks[i] for i in range(pending.total_chunks))
+        self._pending_blobs.pop(blob_hash, None)
+        actual_hash = sha256_hex(assembled)
+        if actual_hash != blob_hash:
+            raise ValueError(f"Blob SHA-256 mismatch: expected {blob_hash[:12]}, got {actual_hash[:12]}")
+
+        self.blobs[blob_hash] = (pending.meta, assembled)
+        return True, pending.meta, len(assembled)
 
     def get_blob(self, blob_hash: str) -> Optional[Tuple[Dict[str, Any], bytes]]:
         return self.blobs.get(blob_hash)
+
+    def list_blob_announcements(self) -> List[Dict[str, Any]]:
+        """Lightweight metadata list of all blobs in the room (sent during snapshots)."""
+        out: List[Dict[str, Any]] = []
+        for b_hash, (meta, raw) in self.blobs.items():
+            out.append({"blob_hash": b_hash, "size": len(raw), "meta": meta})
+        return out
 
     def ordered_snapshot(self) -> List[StoredEntity]:
         """Return compacted entities sorted in dependency-safe creation order."""
@@ -168,6 +242,8 @@ class Room:
 
 
 class RoomManager:
+    """Creates, authenticates, and garbage-collects collaborative rooms."""
+
     def __init__(self, keep_empty_rooms: bool = False) -> None:
         self.rooms: Dict[str, Room] = {}
         self.keep_empty_rooms = keep_empty_rooms

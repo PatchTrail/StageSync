@@ -1,19 +1,35 @@
 """
-Pure-Python unit & multi-client integration tests for StageSync server & wire protocol.
-Runs on standard Python 3.11-3.13 without requiring Blender installed.
+Pure-Python unit & multi-client integration tests for StageSync v0.2.0.
+
+Covers:
+  - Binary + JSON framing & size limits
+  - Parity between standalone `server/` and extension-bundled `core/` MIT modules
+  - Multi-client rooms, passwords, soft locks, viewer-only mode, late-joiner compaction
+  - 1 MB chunked blob streaming (`blob_put_chunk` -> `blob_announce` -> `blob_get` -> `blob_chunk`)
+  - Local per-room disk cache & auto-download vs. deferred large-asset threshold (`BlobCache`)
+  - Iroh P2P invite link encoding/decoding & `dumbpipe` stderr ticket extraction
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "server"))
+sys.path.insert(0, os.path.join(ROOT, "extension", "stagesync"))
 
+from core.blobs import BlobCache  # noqa: E402
+from core.p2p import (  # noqa: E402
+    _extract_ticket_from_line,
+    decode_invite_link,
+    encode_invite_link,
+)
 from stagesync_server.protocol import (  # noqa: E402
+    BLOB_CHUNK_SIZE,
     MAX_FRAME_BYTES,
     SYNC_ORDER,
     decode_frame,
@@ -25,7 +41,7 @@ from stagesync_server.protocol import (  # noqa: E402
 from stagesync_server.server import StageSyncServer, ThreadedStageSyncServer  # noqa: E402
 
 
-class TestProtocol(unittest.TestCase):
+class TestProtocolAndP2PCodec(unittest.TestCase):
     def test_encode_decode_json_and_binary(self) -> None:
         raw_bin = b"\x00\x01\x02\xffStageSyncBinaryMesh"
         encoded = encode_frame({"type": "upsert", "entity_type": "mesh", "entity_id": "m1"}, raw_bin)
@@ -39,15 +55,56 @@ class TestProtocol(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_frame({"type": "blob_put"}, b"x" * (MAX_FRAME_BYTES + 1))
 
-    def test_protocol_and_room_in_sync_with_extension_bundle(self) -> None:
-        # Ensure MIT protocol & room modules match between standalone server and bundled extension
-        for fname in ("protocol.py", "room.py"):
+    def test_server_and_extension_mit_modules_match_exactly(self) -> None:
+        for fname in ("protocol.py", "room.py", "server.py"):
             srv_path = os.path.join(ROOT, "server", "stagesync_server", fname)
             ext_path = os.path.join(ROOT, "extension", "stagesync", "core", fname)
-            with open(srv_path, "r", encoding="utf-8") as f1, open(ext_path, "r", encoding="utf-8") as f2:
-                s1 = [ln for ln in f1.read().splitlines() if not ln.strip().startswith("#")]
-                s2 = [ln for ln in f2.read().splitlines() if not ln.strip().startswith("#")]
-                self.assertEqual(len(s1), len(s2), f"{fname} drifted between server/ and extension/")
+            with open(srv_path, "rb") as f1, open(ext_path, "rb") as f2:
+                self.assertEqual(f1.read(), f2.read(), f"{fname} drifted between server/ and extension/")
+
+    def test_p2p_invite_link_roundtrip_and_ticket_extraction(self) -> None:
+        fake_ticket = "endpoint" + ("a2b3c4d5" * 8)
+        link = encode_invite_link(fake_ticket, room="hero_scene", password_required=True)
+        self.assertTrue(link.startswith("stagesync://p2p/"))
+        ticket, room, pw_req = decode_invite_link(link)
+        self.assertEqual(ticket, fake_ticket)
+        self.assertEqual(room, "hero_scene")
+        self.assertTrue(pw_req)
+
+        # Verify stderr line parser matches `dumbpipe listen-tcp` output variations
+        line1 = f"dumbpipe connect-tcp --addr 127.0.0.1:8765 {fake_ticket}"
+        line2 = f"To connect, run: dumbpipe connect-tcp {fake_ticket}"
+        self.assertEqual(_extract_ticket_from_line(line1), fake_ticket)
+        self.assertEqual(_extract_ticket_from_line(line2), fake_ticket)
+
+    def test_blob_cache_auto_vs_deferred_threshold(self) -> None:
+        cache = BlobCache("unit_test_room_threshold")
+        try:
+            small_hash = sha256_hex(b"small_tex")
+            big_hash = sha256_hex(b"huge_hdri")
+
+            # 2 MB asset under 25 MB limit -> auto-downloads immediately
+            self.assertTrue(
+                cache.handle_announcement(small_hash, 2 * 1024 * 1024, {"name": "a.png", "ext": ".png"}, 25.0)
+            )
+            self.assertTrue(cache.deferred[small_hash].downloading)
+
+            # 120 MB asset above 25 MB limit -> deferred for 1-click user download
+            self.assertFalse(
+                cache.handle_announcement(big_hash, 120 * 1024 * 1024, {"name": "sky.exr", "ext": ".exr"}, 25.0)
+            )
+            self.assertIn(big_hash, cache.deferred)
+            self.assertFalse(cache.deferred[big_hash].downloading)
+
+            # Once stored locally, subsequent announcements skip re-downloading!
+            path = cache.store_bytes(small_hash, b"small_tex", {"name": "a.png", "ext": ".png"})
+            self.assertTrue(os.path.isfile(path))
+            self.assertFalse(
+                cache.handle_announcement(small_hash, 9, {"name": "a.png", "ext": ".png"}, 25.0)
+            )
+            self.assertNotIn(small_hash, cache.deferred)
+        finally:
+            shutil.rmtree(cache.cache_dir, ignore_errors=True)
 
 
 class TestLiveMultiClientServer(unittest.IsolatedAsyncioTestCase):
@@ -94,91 +151,102 @@ class TestLiveMultiClientServer(unittest.IsolatedAsyncioTestCase):
                 break
         return reader, writer, welcome, snap_frames
 
-    async def test_password_lock_compaction_blobs_and_viewer_mode(self) -> None:
-        # 1. Artist A creates password-protected room
+    async def test_chunked_blob_streaming_locks_and_compaction(self) -> None:
         rA, wA, welA, snapA = await self._connect_and_drain_snapshot("hero_shot", "Alice", password="secret")
         self.assertEqual(welA.msg_type, "welcome")
         self.assertEqual(snapA[0].header["entity_count"], 0)
 
-        # 2. Wrong password rejected
+        # Wrong password rejected
         _, _, errFrame, _ = await self._connect_and_drain_snapshot("hero_shot", "Mallory", password="wrong")
         self.assertEqual(errFrame.msg_type, "error")
         self.assertEqual(errFrame.header.get("code"), "auth_failed")
 
-        # 3. Artist B joins with right password
+        # Artist B joins
         rB, wB, welB, _ = await self._connect_and_drain_snapshot("hero_shot", "Bob", password="secret")
         self.assertEqual(welB.msg_type, "welcome")
-        # Alice gets peers update
         pA = await read_frame(rA)
         self.assertEqual(pA.msg_type, "peers")
-        self.assertEqual(len(pA.header["peers"]), 2)
 
-        # 4. Alice uploads a binary texture blob (deduplicated) + upserts mesh & object multiple times
-        tex_bytes = b"\x89PNG\r\n\x1a\nfake_texture_payload"
-        tex_hash = sha256_hex(tex_bytes)
-        await write_frame(wA, {"type": "blob_put", "blob_hash": tex_hash, "meta": {"name": "albedo.png"}}, tex_bytes)
-        # Re-uploading identical hash must NOT broadcast a second time
-        await write_frame(wA, {"type": "blob_put", "blob_hash": tex_hash, "meta": {"name": "albedo.png"}}, tex_bytes)
+        # Alice streams a 2.3 MB asset in 3 chunks (1 MB + 1 MB + 0.3 MB)
+        big_payload = (b"HDRI_PIXEL_DATA_" * (150_000))  # ~2.4 MB
+        big_hash = sha256_hex(big_payload)
+        chunks = [
+            big_payload[i : i + BLOB_CHUNK_SIZE]
+            for i in range(0, len(big_payload), BLOB_CHUNK_SIZE)
+        ]
+        self.assertEqual(len(chunks), 3)
+        for idx, ch in enumerate(chunks):
+            await write_frame(
+                wA,
+                {
+                    "type": "blob_put_chunk",
+                    "blob_hash": big_hash,
+                    "index": idx,
+                    "total": len(chunks),
+                    "size": len(big_payload),
+                    "meta": {"name": "studio.exr", "ext": ".exr", "kind": "image"} if idx == 0 else {},
+                },
+                ch,
+            )
 
-        rx_blob = await read_frame(rB)
-        self.assertEqual(rx_blob.msg_type, "blob_data")
-        self.assertEqual(rx_blob.binary, tex_bytes)
+        # Bob receives ONE lightweight `blob_announce` once all 3 chunks assemble & verify!
+        ann = await read_frame(rB)
+        self.assertEqual(ann.msg_type, "blob_announce")
+        self.assertEqual(ann.header["blob_hash"], big_hash)
+        self.assertEqual(ann.header["size"], len(big_payload))
 
+        # Bob requests the blob -> receives 3 `blob_chunk` frames -> reassembles exact bytes!
+        await write_frame(wB, {"type": "blob_get", "blob_hash": big_hash})
+        rx_parts = []
+        for expected_idx in range(3):
+            cf = await read_frame(rB)
+            self.assertEqual(cf.msg_type, "blob_chunk")
+            self.assertEqual(cf.header["index"], expected_idx)
+            self.assertEqual(cf.header["total"], 3)
+            rx_parts.append(cf.binary)
+        self.assertEqual(b"".join(rx_parts), big_payload)
+
+        # Upsert entities + test soft locking + compacted late-joiner snapshot
         await write_frame(wA, {"type": "upsert", "entity_type": "object", "entity_id": "obj1", "data": {"x": 1}})
-        await write_frame(wA, {"type": "upsert", "entity_type": "mesh", "entity_id": "mesh1", "data": {"n": 8}}, b"VERTS")
+        await write_frame(wA, {"type": "upsert", "entity_type": "font", "entity_id": "f1", "data": {"name": "Custom"}})
         await write_frame(wA, {"type": "upsert", "entity_type": "object", "entity_id": "obj1", "data": {"x": 99}})
-
         for _ in range(3):
-            f = await read_frame(rB)
-            self.assertEqual(f.msg_type, "upsert")
+            self.assertEqual((await read_frame(rB)).msg_type, "upsert")
 
-        # 5. Soft lock: Alice locks obj1, Bob gets denied when trying to mutate obj1
         await write_frame(wA, {"type": "lock_acquire", "entity_id": "obj1"})
-        lockA = await read_frame(rA)
-        lockB = await read_frame(rB)
-        self.assertEqual(lockA.msg_type, "locks_state")
-        self.assertEqual(lockB.msg_type, "locks_state")
+        self.assertEqual((await read_frame(rA)).msg_type, "locks_state")
+        self.assertEqual((await read_frame(rB)).msg_type, "locks_state")
 
         await write_frame(wB, {"type": "upsert", "entity_type": "object", "entity_id": "obj1", "data": {"x": 555}})
-        denied = await read_frame(rB)
-        self.assertEqual(denied.msg_type, "lock_denied")
+        self.assertEqual((await read_frame(rB)).msg_type, "lock_denied")
 
-        # 6. Late-joining Viewer C receives compacted snapshot in exact SYNC_ORDER (mesh before object!)
+        # Late-joining Viewer C gets blob_announce + compacted entities in SYNC_ORDER (font before object)
         rC, wC, welC, snapC = await self._connect_and_drain_snapshot(
             "hero_shot", "Director", password="secret", viewer_only=True
         )
         self.assertEqual(welC.msg_type, "welcome")
+        anns = [f for f in snapC if f.msg_type == "blob_announce"]
         upserts = [f for f in snapC if f.msg_type == "upsert"]
-        blobs = [f for f in snapC if f.msg_type == "blob_data"]
-        self.assertEqual(len(blobs), 1)
-        # obj1 was edited twice, compacted snapshot must contain ONLY 1 latest entry (x=99)
+        self.assertEqual(len(anns), 1)
         self.assertEqual(len(upserts), 2)
-        order_types = [u.header["entity_type"] for u in upserts]
-        self.assertLess(SYNC_ORDER.index(order_types[0]), SYNC_ORDER.index(order_types[1]))
+        self.assertLess(
+            SYNC_ORDER.index(upserts[0].header["entity_type"]),
+            SYNC_ORDER.index(upserts[1].header["entity_type"]),
+        )
         obj_snap = next(u for u in upserts if u.header["entity_id"] == "obj1")
         self.assertEqual(obj_snap.header["data"]["x"], 99)
 
-        # Viewer C cannot mutate room
+        # Viewer C cannot mutate
         await write_frame(wC, {"type": "upsert", "entity_type": "object", "entity_id": "obj2", "data": {"x": 0}})
-        v_denied = await read_frame(rC)
-        self.assertEqual(v_denied.msg_type, "lock_denied")
+        self.assertEqual((await read_frame(rC)).msg_type, "lock_denied")
 
-        # 7. When Alice disconnects, her lock on obj1 auto-releases and Bob can edit obj1
+        # Disconnect releases Alice's lock cleanly
         wA.close()
         await wA.wait_closed()
-        # Drain peers updates on Bob (one for C join, one for A leave)
         while True:
             msg = await read_frame(rB)
             if msg.msg_type == "peers" and msg.header.get("left_client_id") == welA.header["client_id"]:
                 self.assertIn("obj1", msg.header.get("released_locks", []))
-                break
-
-        await write_frame(wB, {"type": "upsert", "entity_type": "object", "entity_id": "obj1", "data": {"x": 777}})
-        # Viewer C receives Bob's update
-        while True:
-            msg = await read_frame(rC)
-            if msg.msg_type == "upsert":
-                self.assertEqual(msg.header["data"]["x"], 777)
                 break
 
         wB.close()

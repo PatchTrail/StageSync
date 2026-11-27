@@ -1,4 +1,4 @@
-name: StageSync CI (Blender 5.3 Tests and Extension Build)
+name: StageSync v0.2.0 CI (Blender 5.3 + Iroh P2P Tests & Per-OS Release)
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   python-tests:
-    name: Pure-Python Server and Protocol Tests
+    name: Pure-Python Server, Chunked Blobs & P2P Codec Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -23,17 +23,19 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Run server and protocol unit tests
+      - name: Run server, chunked blob & P2P unit tests
         run: python -m unittest discover -s tests -p "test_server_*.py" -v
 
-  blender-5-3-test-and-build:
-    name: Blender 5.3 Integration Test and Extension Package
+  blender-5-3-p2p-test-and-build:
+    name: Real Blender 5.3 + Iroh P2P Tests & Per-OS Extension Packaging
     needs: python-tests
     runs-on: ubuntu-latest
 
     env:
       BLENDER_VER: "5.3.0"
       BLENDER_MAJOR_MINOR: "5.3"
+      DUMBPIPE_VER: "v0.40.2"
+      EXT_VER: "0.2.0"
 
     steps:
       - name: Checkout repository
@@ -42,7 +44,7 @@ jobs:
       - name: Install headless graphics runtime libraries
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgl1 libxi6 libxkbcommon0 libsm6 libxfixes3 libxrender1 libxxf86vm1
+          sudo apt-get install -y --no-install-recommends libgl1 libxi6 libxkbcommon0 libsm6 libxfixes3 libxrender1 libxxf86vm1 fonts-dejavu-core
 
       - name: Cache Blender 5.3.0 Linux archive
         id: cache-blender
@@ -58,47 +60,117 @@ jobs:
           tar -xf /tmp/blender.tar.xz -C ~
           rm -f /tmp/blender.tar.xz
 
-      - name: Verify Blender 5.3 version
-        run: ~/blender-${BLENDER_VER}-linux-x64/blender --version
+      - name: Download official Iroh dumbpipe binaries (Win / Mac ARM / Mac Intel / Linux)
+        run: |
+          mkdir -p /tmp/dumbpipe
+          BASE="https://github.com/n0-computer/dumbpipe/releases/download/${DUMBPIPE_VER}"
 
-      - name: Run real Blender 5.3 round-trip sync tests
+          # Linux x64
+          curl -fsSL "${BASE}/dumbpipe-${DUMBPIPE_VER}-linux-x86_64.tar.gz" -o /tmp/dumbpipe/linux.tar.gz
+          mkdir -p /tmp/dumbpipe/linux_x64
+          tar -xzf /tmp/dumbpipe/linux.tar.gz -C /tmp/dumbpipe/linux_x64
+          LINUX_BIN=$(find /tmp/dumbpipe/linux_x64 -type f -name dumbpipe | head -n 1)
+          chmod +x "${LINUX_BIN}"
+          cp "${LINUX_BIN}" /tmp/dumbpipe/dumbpipe_linux_x64
+          # Also put Linux dumbpipe on PATH for the live Blender 5.3 P2P test below
+          sudo cp "${LINUX_BIN}" /usr/local/bin/dumbpipe
+          dumbpipe --version
+
+          # Windows x64
+          curl -fsSL "${BASE}/dumbpipe-${DUMBPIPE_VER}-windows-x86_64.zip" -o /tmp/dumbpipe/win.zip
+          mkdir -p /tmp/dumbpipe/win_x64
+          unzip -q /tmp/dumbpipe/win.zip -d /tmp/dumbpipe/win_x64
+          WIN_BIN=$(find /tmp/dumbpipe/win_x64 -type f -name dumbpipe.exe | head -n 1)
+          cp "${WIN_BIN}" /tmp/dumbpipe/dumbpipe_windows_x64.exe
+
+          # macOS Apple Silicon (M1-M4)
+          curl -fsSL "${BASE}/dumbpipe-${DUMBPIPE_VER}-darwin-aarch64.tar.gz" -o /tmp/dumbpipe/mac_arm.tar.gz
+          mkdir -p /tmp/dumbpipe/macos_arm64
+          tar -xzf /tmp/dumbpipe/mac_arm.tar.gz -C /tmp/dumbpipe/macos_arm64
+          MAC_ARM_BIN=$(find /tmp/dumbpipe/macos_arm64 -type f -name dumbpipe | head -n 1)
+          chmod +x "${MAC_ARM_BIN}"
+          cp "${MAC_ARM_BIN}" /tmp/dumbpipe/dumbpipe_macos_arm64
+
+          # macOS Intel
+          curl -fsSL "${BASE}/dumbpipe-${DUMBPIPE_VER}-darwin-x86_64.tar.gz" -o /tmp/dumbpipe/mac_x64.tar.gz
+          mkdir -p /tmp/dumbpipe/macos_x64
+          tar -xzf /tmp/dumbpipe/mac_x64.tar.gz -C /tmp/dumbpipe/macos_x64
+          MAC_X64_BIN=$(find /tmp/dumbpipe/macos_x64 -type f -name dumbpipe | head -n 1)
+          chmod +x "${MAC_X64_BIN}"
+          cp "${MAC_X64_BIN}" /tmp/dumbpipe/dumbpipe_macos_x64
+
+      - name: Run real Blender 5.3 + live Iroh P2P integration tests
         run: ~/blender-${BLENDER_VER}-linux-x64/blender --background --factory-startup --python-exit-code 1 --python tests/test_in_blender.py
 
-      - name: Build official Blender 5.3 Extension (.zip)
+      - name: Build official per-OS Blender 5.3 Extension packages (.zip)
         run: |
           mkdir -p dist
-          ~/blender-${BLENDER_VER}-linux-x64/blender --command extension build \
-            --source-dir extension/stagesync \
-            --output-dir dist
-          ls -la dist
+          BLENDER_BIN=~/blender-${BLENDER_VER}-linux-x64/blender
 
-      - name: Package standalone MIT server (.zip)
-        run: |
-          cd server
-          zip -r ../dist/stagesync-server-0.1.0.zip LICENSE-MIT pyproject.toml stagesync_server -x "*/__pycache__/*"
-          cd ..
-          ls -la dist
+          build_os_pkg() {
+            local TAG="$1"
+            local PLAT="$2"
+            local SRC_BIN="$3"
+            local DST_NAME="$4"
+            local STAGE="/tmp/stage_${TAG}"
 
-      - name: Upload StageSync Extension and Server artifacts
+            rm -rf "${STAGE}"
+            cp -r extension/stagesync "${STAGE}"
+            mkdir -p "${STAGE}/bin"
+            cp "${SRC_BIN}" "${STAGE}/bin/${DST_NAME}"
+            if [ "${DST_NAME}" = "dumbpipe" ]; then chmod +x "${STAGE}/bin/${DST_NAME}"; fi
+
+            # Prepend top-level `platforms` BEFORE any [table] section in blender_manifest.toml
+            python3 -c "import pathlib; p=pathlib.Path('${STAGE}/blender_manifest.toml'); p.write_text('platforms = [\"${PLAT}\"]\n' + p.read_text())"
+
+            "${BLENDER_BIN}" --command extension build \
+              --source-dir "${STAGE}" \
+              --output-filepath "dist/stagesync-${EXT_VER}-${TAG}.zip"
+          }
+
+          build_os_pkg "windows_x64" "windows-x64" "/tmp/dumbpipe/dumbpipe_windows_x64.exe" "dumbpipe.exe"
+          build_os_pkg "macos_arm64" "macos-arm64" "/tmp/dumbpipe/dumbpipe_macos_arm64"     "dumbpipe"
+          build_os_pkg "macos_x64"   "macos-x64"   "/tmp/dumbpipe/dumbpipe_macos_x64"       "dumbpipe"
+          build_os_pkg "linux_x64"   "linux-x64"   "/tmp/dumbpipe/dumbpipe_linux_x64"       "dumbpipe"
+
+          # Also package the optional standalone MIT server for teams running a dedicated VPS
+          (cd server && zip -qr "../dist/stagesync-server-${EXT_VER}.zip" LICENSE-MIT pyproject.toml stagesync_server -x "*/__pycache__/*")
+          ls -lh dist
+
+      - name: Upload StageSync v0.2.0 Extension & Server artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: StageSync-Blender-5.3-Artifacts
+          name: StageSync-v0.2.0-Packages
           path: dist/*.zip
           retention-days: 30
 
-      - name: Publish Release with drag-and-drop Blender 5.3 Extension
+      - name: Publish GitHub Release v0.2.0
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
-          name: StageSync v0.1.0 (Blender 5.3+)
+          tag_name: v0.2.0
+          name: StageSync v0.2.0 — Direct Iroh P2P & Cross-OS Assets (Blender 5.3+)
           body: |
-            Free, open-source real-time multiplayer collaboration for Blender 5.3+.
-            Verified automatically inside headless Blender 5.3.0 CI.
+            Free, open-source real-time multiplayer collaboration for **Blender 5.3+** — now with **1-click encrypted P2P Invite Links (Iroh)** and full cross-OS asset sync!
 
-            Install in Blender 5.3:
-            1. Download stagesync-0.1.0.zip below.
-            2. Drag and drop the zip into Blender 5.3 (or Preferences -> Get Extensions -> Install from Disk).
-            3. Open the 3D Viewport sidebar (N) -> StageSync tab -> Host Room or Join Room.
+            ### Which File Should I Download?
+            * **Windows PC** → `stagesync-0.2.0-windows_x64.zip`
+            * **Mac (M1 / M2 / M3 / M4 Apple Silicon)** → `stagesync-0.2.0-macos_arm64.zip`
+            * **Older Intel Mac** → `stagesync-0.2.0-macos_x64.zip`
+            * **Linux** → `stagesync-0.2.0-linux_x64.zip`
+
+            *(Optional: `stagesync-server-0.2.0.zip` is only for hosting an always-on dedicated cloud VPS — normal artists can ignore it!)*
+
+            ### Install & Start Collaborating (30 Seconds)
+            1. Drag and drop your OS `.zip` directly into **Blender 5.3** *(or Preferences → Get Extensions → Install from Disk)*.
+            2. Press **`N`** in the 3D Viewport → **`StageSync`** tab.
+            3. **Host:** Click **Host P2P Room & Copy Link** and send the link to teammates on Discord/WhatsApp.
+            4. **Teammates:** Click **Paste & Join** — works directly over the internet across Windows, macOS, and Linux with zero login, zero Tailscale, and zero router setup!
+
+            ### New in v0.2.0
+            * **Direct Iroh P2P (`dumbpipe v0.40.2`):** End-to-end encrypted QUIC P2P with automatic hole punching & relay fallback.
+            * **Custom Fonts & 3D Text (`FONT`):** Auto-sends `.ttf`/`.otf` fonts across Windows, Mac, and Linux.
+            * **Chunked Streaming for Large Media:** 1 MB chunked transfer + per-room local cache for HDRIs, video textures, and audio clips (`bpy.data.sounds`), with configurable **25 MB** auto-download limit and 1-click **Large Assets** download buttons.
+            * **Linked External `.blend` Libraries:** Auto-Sync mode (remaps OS paths & reloads automatically) plus Shared-Folder mode for Drive/Dropbox/Syncthing teams.
           files: dist/*.zip

@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "stagesync"
-version = "0.1.0"
+version = "0.2.0"
 name = "StageSync"
-tagline = "Open-source real-time collaboration for Blender"
+tagline = "Open-source P2P real-time collaboration for Blender"
 maintainer = "PatchTrail"
 type = "add-on"
 
@@ -17,8 +17,9 @@ license = [
 ]
 
 [permissions]
-network = "Connect to StageSync servers to sync scenes with teammates"
-files = "Read scene image textures for live room synchronization"
+network = "Connect P2P via Iroh or room servers to sync scenes live"
+files = "Sync textures, fonts, audio, and linked libraries via cache"
+clipboard = "Copy and paste StageSync P2P invite links"
 
 [build]
 paths_exclude_pattern = [

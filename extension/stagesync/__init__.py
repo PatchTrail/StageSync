@@ -1,6 +1,9 @@
 """
-StageSync — Free, Open-Source Real-Time Collaboration Extension for Blender 5.3+.
-Licensed under GPL-3.0-or-later (embedded room server/protocol modules under MIT).
+StageSync v0.2.0 — Free, Open-Source Real-Time Collaboration Extension for Blender 5.3+.
+
+Features direct internet P2P via Iroh (`dumbpipe`), LAN/dedicated room server support,
+and full cross-OS scene & asset synchronization.
+Licensed under GPL-3.0-or-later (bundled protocol/room/server under MIT; Iroh dumbpipe MIT/Apache-2.0).
 """
 
 from __future__ import annotations
@@ -27,9 +30,11 @@ def register() -> None:
         bpy.utils.register_class(cls)
 
     bpy.types.WindowManager.stagesync = PointerProperty(type=StageSyncSettings)
-    # Blender 5.3 native typed ID properties (zero legacy dict-style bpy.props access)
+    # Blender 5.3 native typed ID properties (zero legacy dict-style bpy.props access):
+    #   - stagesync_uid       : stable UUID surviving object renames across all ID types
+    #   - stagesync_blob_hash : SHA-256 hash of synced Image / Font / Sound / Library file
     bpy.types.ID.stagesync_uid = StringProperty(name="StageSync UID", default="")
-    bpy.types.Image.stagesync_blob_hash = StringProperty(name="StageSync Blob Hash", default="")
+    bpy.types.ID.stagesync_blob_hash = StringProperty(name="StageSync Blob Hash", default="")
     register_overlay()
 
 
@@ -37,8 +42,8 @@ def unregister() -> None:
     get_manager().disconnect()
     unregister_overlay()
 
-    if hasattr(bpy.types.Image, "stagesync_blob_hash"):
-        del bpy.types.Image.stagesync_blob_hash
+    if hasattr(bpy.types.ID, "stagesync_blob_hash"):
+        del bpy.types.ID.stagesync_blob_hash
     if hasattr(bpy.types.ID, "stagesync_uid"):
         del bpy.types.ID.stagesync_uid
     if hasattr(bpy.types.WindowManager, "stagesync"):
