@@ -153,9 +153,14 @@ class StageSyncClient:
     def disconnect(self) -> None:
         self._stop_flag.set()
         loop = self._loop
-        if loop is not None and loop.is_running():
-            for task in asyncio.all_tasks(loop):
-                loop.call_soon_threadsafe(task.cancel)
+        if loop is not None and not loop.is_closed():
+            def _cancel_all() -> None:
+                for task in asyncio.all_tasks(loop):
+                    task.cancel()
+            try:
+                loop.call_soon_threadsafe(_cancel_all)
+            except RuntimeError:
+                pass
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.5)
         self._thread = None
