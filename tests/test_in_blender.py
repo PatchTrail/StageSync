@@ -75,7 +75,14 @@ def _create_temp_linked_blend(path: str) -> None:
 
 
 def _find_sample_font() -> str | None:
-    """Locate any real `.ttf`/`.otf`/`.woff2` font bundled with Blender or Linux."""
+    """Locate a scalable `.ttf`/`.otf` font (skipping bitmap Emoji fonts) for FontHandler tests."""
+    preferred = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    ]
+    for p in preferred:
+        if os.path.isfile(p):
+            return p
     candidates = [
         os.path.join(bpy.utils.resource_path("LOCAL"), "datafiles", "fonts"),
         "/usr/share/fonts",
@@ -85,7 +92,8 @@ def _find_sample_font() -> str | None:
             continue
         for dp, _, fns in os.walk(root):
             for fn in sorted(fns):
-                if fn.lower().endswith((".ttf", ".otf")):
+                low = fn.lower()
+                if low.endswith((".ttf", ".otf")) and "emoji" not in low:
                     return os.path.join(dp, fn)
     return None
 
