@@ -1,0 +1,10 @@
+StageSync Licensing Notice
+
+1. Blender Extension (extension/stagesync/):
+   SPDX-License-Identifier: GPL-3.0-or-later
+   Licensed under the GNU General Public License v3.0 or later.
+   Full license text: https://www.gnu.org/licenses/gpl-3.0.html
+
+2. Standalone Room Server & Wire Protocol (server/ and embedded protocol/room/server modules):
+   SPDX-License-Identifier: MIT
+   See server/LICENSE-MIT for details.

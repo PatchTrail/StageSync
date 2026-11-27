@@ -1,0 +1,28 @@
+schema_version = "1.0.0"
+
+id = "stagesync"
+version = "0.1.0"
+name = "StageSync"
+tagline = "Open-source real-time collaboration for Blender"
+maintainer = "PatchTrail"
+type = "add-on"
+
+website = "https://github.com/PatchTrail/StageSync"
+tags = ["3D View", "Pipeline", "Scene"]
+
+blender_version_min = "5.0.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+[permissions]
+network = "Connect to StageSync room servers and sync scene data with teammates"
+files = "Read image textures referenced by scene materials for room sync"
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/*.zip",
+  "/.git/",
+]

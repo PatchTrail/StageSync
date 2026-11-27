@@ -1,0 +1,104 @@
+name: StageSync CI (Blender 5.3 Tests and Extension Build)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  python-tests:
+    name: Pure-Python Server and Protocol Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run server and protocol unit tests
+        run: python -m unittest discover -s tests -p "test_server_*.py" -v
+
+  blender-5-3-test-and-build:
+    name: Blender 5.3 Integration Test and Extension Package
+    needs: python-tests
+    runs-on: ubuntu-latest
+
+    env:
+      BLENDER_VER: "5.3.0"
+      BLENDER_MAJOR_MINOR: "5.3"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install headless graphics runtime libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libxi6 libxkbcommon0 libsm6 libxfixes3 libxrender1 libxxf86vm1
+
+      - name: Cache Blender 5.3.0 Linux archive
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-5.3.0-linux-x64
+          key: blender-linux-${{ env.BLENDER_VER }}
+
+      - name: Download Blender 5.3.0 Linux x64
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://download.blender.org/release/Blender${BLENDER_MAJOR_MINOR}/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz
+          tar -xf /tmp/blender.tar.xz -C ~
+          rm -f /tmp/blender.tar.xz
+
+      - name: Verify Blender 5.3 version
+        run: ~/blender-${BLENDER_VER}-linux-x64/blender --version
+
+      - name: Run real Blender 5.3 round-trip sync tests
+        run: ~/blender-${BLENDER_VER}-linux-x64/blender --background --factory-startup --python-exit-code 1 --python tests/test_in_blender.py
+
+      - name: Build official Blender 5.3 Extension (.zip)
+        run: |
+          mkdir -p dist
+          ~/blender-${BLENDER_VER}-linux-x64/blender --command extension build \
+            --source-dir extension/stagesync \
+            --output-dir dist
+          ls -la dist
+
+      - name: Package standalone MIT server (.zip)
+        run: |
+          cd server
+          zip -r ../dist/stagesync-server-0.1.0.zip LICENSE-MIT pyproject.toml stagesync_server -x "*/__pycache__/*"
+          cd ..
+          ls -la dist
+
+      - name: Upload StageSync Extension and Server artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: StageSync-Blender-5.3-Artifacts
+          path: dist/*.zip
+          retention-days: 30
+
+      - name: Publish Release with drag-and-drop Blender 5.3 Extension
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          name: StageSync v0.1.0 (Blender 5.3+)
+          body: |
+            Free, open-source real-time multiplayer collaboration for Blender 5.3+.
+            Verified automatically inside headless Blender 5.3.0 CI.
+
+            Install in Blender 5.3:
+            1. Download stagesync-0.1.0.zip below.
+            2. Drag and drop the zip into Blender 5.3 (or Preferences -> Get Extensions -> Install from Disk).
+            3. Open the 3D Viewport sidebar (N) -> StageSync tab -> Host Room or Join Room.
+          files: dist/*.zip
