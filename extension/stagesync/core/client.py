@@ -69,6 +69,8 @@ class StageSyncClient:
             self._loop = loop
             try:
                 loop.run_until_complete(self._session(host, port, hello_hdr))
+            except asyncio.CancelledError:
+                pass
             finally:
                 self._connected.clear()
                 loop.close()

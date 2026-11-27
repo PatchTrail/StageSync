@@ -12,12 +12,17 @@ from ..core.registry import ensure_uid, set_uid
 from .base import BaseSyncHandler, SyncContext, find_datablock_by_uid
 
 
+def _gp_data_collection() -> Any:
+    col = getattr(bpy.data, "grease_pencils", None)
+    return col if col is not None else getattr(bpy.data, "grease_pencils_v3", None)
+
+
 DATA_COLLECTIONS = {
     "MESH": lambda: bpy.data.meshes,
     "CAMERA": lambda: bpy.data.cameras,
     "LIGHT": lambda: bpy.data.lights,
     "ARMATURE": lambda: bpy.data.armatures,
-    "GREASEPENCIL": lambda: getattr(bpy.data, "grease_pencils", None) or getattr(bpy.data, "grease_pencils_v3", None),
+    "GREASEPENCIL": _gp_data_collection,
 }
 
 SUPPORTED_OBJECT_TYPES = {"MESH", "EMPTY", "CAMERA", "LIGHT", "ARMATURE", "GREASEPENCIL"}
@@ -204,16 +209,19 @@ class ObjectHandler(BaseSyncHandler):
 
         # Pose bones (for Armature objects)
         pose_spec = data.get("pose_bones", [])
-        if obj.type == "ARMATURE" and obj.pose is not None and pose_spec and getattr(ctx.settings, "sync_armatures", True):
-            for pbd in pose_spec:
-                pb = obj.pose.bones.get(str(pbd["name"]))
-                if pb is None:
-                    continue
-                pb.rotation_mode = str(pbd.get("rot_mode", "QUATERNION"))
-                pb.location = tuple(float(v) for v in pbd["loc"])
-                pb.rotation_euler = tuple(float(v) for v in pbd["rot_euler"])
-                pb.rotation_quaternion = tuple(float(v) for v in pbd["rot_quat"])
-                pb.scale = tuple(float(v) for v in pbd["scale"])
+        if obj.type == "ARMATURE" and pose_spec and getattr(ctx.settings, "sync_armatures", True):
+            if obj.pose is None:
+                bpy.context.view_layer.update()
+            if obj.pose is not None:
+                for pbd in pose_spec:
+                    pb = obj.pose.bones.get(str(pbd["name"]))
+                    if pb is None:
+                        continue
+                    pb.rotation_mode = str(pbd.get("rot_mode", "QUATERNION"))
+                    pb.location = tuple(float(v) for v in pbd["loc"])
+                    pb.rotation_euler = tuple(float(v) for v in pbd["rot_euler"])
+                    pb.rotation_quaternion = tuple(float(v) for v in pbd["rot_quat"])
+                    pb.scale = tuple(float(v) for v in pbd["scale"])
 
         return obj
 

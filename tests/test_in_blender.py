@@ -58,8 +58,6 @@ def _build_rich_test_scene() -> dict:
 
     # 3. Material with Principled BSDF wired to Image Texture
     mat = bpy.data.materials.new("HeroGoldMat")
-    if hasattr(mat, "use_nodes"):
-        mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
     out_n = nt.nodes.new("ShaderNodeOutputMaterial")
@@ -136,7 +134,9 @@ def _build_rich_test_scene() -> dict:
     arm_obj.pose.bones["Spine"].location = (0.1, 0.2, 0.3)
 
     # 8. Grease Pencil v3 (if available in this Blender build)
-    gp_col = getattr(bpy.data, "grease_pencils", None) or getattr(bpy.data, "grease_pencils_v3", None)
+    gp_col = getattr(bpy.data, "grease_pencils", None)
+    if gp_col is None:
+        gp_col = getattr(bpy.data, "grease_pencils_v3", None)
     gp_created = False
     if gp_col is not None:
         gp_data = gp_col.new("SketchGP")

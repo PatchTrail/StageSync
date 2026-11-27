@@ -50,9 +50,8 @@ class MaterialHandler(BaseSyncHandler):
         nodes_data: List[Dict[str, Any]] = []
         links_data: List[Dict[str, Any]] = []
 
-        use_nodes = bool(getattr(item, "use_nodes", True))
         nt = getattr(item, "node_tree", None)
-        if use_nodes and nt is not None:
+        if nt is not None:
             for node in nt.nodes:
                 inputs = []
                 for idx, sock in enumerate(node.inputs):
@@ -102,7 +101,6 @@ class MaterialHandler(BaseSyncHandler):
 
         data = {
             "name": item.name,
-            "use_nodes": use_nodes,
             "diffuse_color": [round(float(c), 5) for c in item.diffuse_color],
             "metallic": round(float(item.metallic), 5),
             "roughness": round(float(item.roughness), 5),
@@ -127,15 +125,8 @@ class MaterialHandler(BaseSyncHandler):
         mat.metallic = float(data.get("metallic", mat.metallic))
         mat.roughness = float(data.get("roughness", mat.roughness))
 
-        use_nodes = bool(data.get("use_nodes", True))
-        if hasattr(mat, "use_nodes"):
-            try:
-                mat.use_nodes = use_nodes
-            except Exception:
-                pass
-
         nt = getattr(mat, "node_tree", None)
-        if use_nodes and nt is not None:
+        if nt is not None and data.get("nodes"):
             nt.nodes.clear()
             created: Dict[str, Any] = {}
             for nd in data.get("nodes", []):

@@ -16,7 +16,8 @@ from .base import BaseSyncHandler, SyncContext, find_datablock_by_uid
 
 
 def _gp_collection() -> Any:
-    return getattr(bpy.data, "grease_pencils", None) or getattr(bpy.data, "grease_pencils_v3", None)
+    col = getattr(bpy.data, "grease_pencils", None)
+    return col if col is not None else getattr(bpy.data, "grease_pencils_v3", None)
 
 
 def _serialize_drawing(drawing: Any) -> Dict[str, Any]:
